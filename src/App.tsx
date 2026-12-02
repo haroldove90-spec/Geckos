@@ -200,6 +200,7 @@ export default function App() {
   const studentsRef = useRef<Student[]>([]);
   const currentStudentRef = useRef<Student | null>(null);
   const clubSettingsRef = useRef<ClubSettings>(clubSettings);
+  const isSubmittingPaymentRef = useRef<boolean>(false);
 
   useEffect(() => {
     studentsRef.current = students;
@@ -247,6 +248,11 @@ export default function App() {
     const resolvedInitial = resolveStudentForUser(initialUser, loadedStudents);
     setCurrentStudent(resolvedInitial);
 
+    const initialScopedStudentId =
+      initialUser && (initialUser.role === 'parent' || initialUser.role === 'player') && resolvedInitial?.id
+        ? resolvedInitial.id
+        : undefined;
+
     // Background sync with Supabase database
     const syncFromSupabase = async () => {
       try {
@@ -261,7 +267,7 @@ export default function App() {
           clubSettingsRes,
         ] = await Promise.all([
           supabaseService.fetchStudents(),
-          supabaseService.fetchPayments(),
+          supabaseService.fetchPayments(initialScopedStudentId),
           supabaseService.fetchSedes(),
           syncUsersFromSupabase(),
           supabaseService.fetchComunicados(),
@@ -433,11 +439,24 @@ export default function App() {
   useEffect(() => {
     if (!currentUser || !activeRole) return;
     let isDisposed = false;
+    let isRefreshing = false;
+    let lastRefreshAt = 0;
 
-    const refreshLiveData = async () => {
+    const refreshLiveData = async (force = false) => {
+      // Evitar saturar la conexión móvil mientras se está subiendo un comprobante o ya hay un sondeo activo
+      if (isDisposed || isRefreshing || isSubmittingPaymentRef.current) return;
+      const now = Date.now();
+      if (!force && now - lastRefreshAt < 4000) return;
+
+      isRefreshing = true;
+      lastRefreshAt = now;
+
+      const isParentOrPlayer = activeRole === 'parent' || activeRole === 'player';
+      const scopedStudentId = isParentOrPlayer ? currentStudentRef.current?.id : undefined;
+
       try {
         const [paymentsRes, notifsRes, sedesRes, clubSettingsRes, studentsRes, comunicadosRes] = await Promise.all([
-          supabaseService.fetchPayments(),
+          supabaseService.fetchPayments(scopedStudentId),
           supabaseService.fetchNotifications(),
           supabaseService.fetchSedes(),
           supabaseService.fetchClubSettings(),
@@ -670,26 +689,28 @@ export default function App() {
         }
       } catch {
         // Silencioso en sondeo de fondo
+      } finally {
+        isRefreshing = false;
       }
     };
 
     // Ejecutar sincronización inmediata al iniciar sesión o cambiar de rol
-    refreshLiveData();
+    refreshLiveData(true);
 
     const unsubscribeRealtime = supabaseService.subscribeToLiveUpdates(() => {
-      refreshLiveData();
+      refreshLiveData(false);
     });
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        refreshLiveData();
+        refreshLiveData(false);
       }
     };
 
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
-    const intervalId = window.setInterval(refreshLiveData, 20000);
+    const intervalId = window.setInterval(() => refreshLiveData(false), 25000);
 
     return () => {
       isDisposed = true;
@@ -1242,8 +1263,15 @@ export default function App() {
       status: 'pendiente',
     };
 
-    // 1. Persistir primero el pago en Supabase y verificar respuesta real
-    const payRes = await supabaseService.upsertPayment(newPayment);
+    // 1. Persistir primero el pago en Supabase (pausando sondeos de fondo para liberar ancho de banda móvil)
+    isSubmittingPaymentRef.current = true;
+    let payRes: { success: boolean; error?: string };
+    try {
+      payRes = await supabaseService.upsertPayment(newPayment);
+    } finally {
+      isSubmittingPaymentRef.current = false;
+    }
+
     if (!payRes.success) {
       return {
         success: false,

@@ -24,8 +24,8 @@ import {
 import { getCurrentMonthConceptLabel, getStudentEffectiveBilling } from '../../utils/billingUtils';
 
 /**
- * Comprime imágenes de comprobantes (capturas de celular/fotos) en JPEG legible (~120–250 KB)
- * para evitar saturar la red móvil, Supabase y el almacenamiento del navegador.
+ * Comprime imágenes de comprobantes (capturas de celular/fotos) en JPEG legible (~70–180 KB)
+ * para garantizar envíos rápidos y confiables incluso con señal móvil débil.
  */
 const compressReceiptImage = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -40,34 +40,45 @@ const compressReceiptImage = (file: File): Promise<string> => {
 
       const img = new Image();
       img.onerror = () => {
-        // Si el navegador no decodifica (ej. HEIC en algunos navegadores), devolver el dataUrl original si es moderado
+        // Si el navegador no puede decodificar el formato (ej. HEIC sin soporte en Android/Chrome)
+        if (dataUrl.length > 1_200_000) {
+          reject(
+            new Error(
+              'Este formato de imagen es muy pesado o no compatible con tu navegador. Por favor toma una captura de pantalla (JPG/PNG) del comprobante e inténtalo de nuevo.'
+            )
+          );
+          return;
+        }
         resolve(dataUrl);
       };
       img.onload = () => {
         try {
-          const maxDim = 1280;
-          let { width, height } = img;
-          if (width > maxDim || height > maxDim) {
-            if (width >= height) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            } else {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
+          const encodeAt = (maxDim: number, quality: number): string => {
+            let { width, height } = img;
+            if (width > maxDim || height > maxDim) {
+              if (width >= height) {
+                height = Math.round((height * maxDim) / width);
+                width = maxDim;
+              } else {
+                width = Math.round((width * maxDim) / height);
+                height = maxDim;
+              }
             }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return dataUrl;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, width, height);
+            ctx.drawImage(img, 0, 0, width, height);
+            return canvas.toDataURL('image/jpeg', quality);
+          };
+
+          let compressed = encodeAt(1080, 0.72);
+          if (compressed.length > 260_000) {
+            compressed = encodeAt(900, 0.58);
           }
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            resolve(dataUrl);
-            return;
-          }
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, width, height);
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.78);
           resolve(compressed.length < dataUrl.length ? compressed : dataUrl);
         } catch {
           resolve(dataUrl);
@@ -389,9 +400,13 @@ export const RegisterPayment: React.FC<Props> = ({
       }
 
       if (submitRes && !submitRes.success) {
+        const rawErr = submitRes.error || '';
+        const isFetchErr = /failed to fetch|load failed|networkerror/i.test(rawErr);
         setSubmitError(
-          submitRes.error ||
-            'No se pudo enviar el comprobante al servidor. Verifica tu conexión e intenta de nuevo.'
+          isFetchErr
+            ? 'Se perdió momentáneamente la conexión con el servidor al enviar tu comprobante. Verifica tu señal de internet y vuelve a presionar el botón.'
+            : rawErr ||
+                'No se pudo enviar el comprobante al servidor. Verifica tu conexión e intenta de nuevo.'
         );
         return;
       }
@@ -402,9 +417,13 @@ export const RegisterPayment: React.FC<Props> = ({
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     } catch (err: any) {
+      const rawErr = err?.message || '';
+      const isFetchErr = /failed to fetch|load failed|networkerror/i.test(rawErr);
       setSubmitError(
-        err?.message ||
-          'Ocurrió un error al enviar el comprobante. Intenta nuevamente con una imagen más ligera.'
+        isFetchErr
+          ? 'Se perdió momentáneamente la conexión con el servidor al enviar tu comprobante. Verifica tu señal de internet y vuelve a presionar el botón.'
+          : rawErr ||
+              'Ocurrió un error al enviar el comprobante. Intenta nuevamente con una imagen más ligera.'
       );
     } finally {
       setIsSubmitting(false);

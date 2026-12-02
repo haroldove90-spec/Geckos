@@ -18,30 +18,65 @@ const sanitizeSupabaseUrl = (url: string) => {
   return cleaned;
 };
 
-// Singleton client instance
-let supabaseInstance: SupabaseClient | null = null;
+const isValidSupabaseUrl = (url?: string): boolean => {
+  if (!url) return false;
+  const cleaned = sanitizeSupabaseUrl(url);
+  return /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(cleaned);
+};
 
-export const getSupabaseClient = (url?: string, anonKey?: string): SupabaseClient => {
+const resolveSupabaseCredentials = (
+  url?: string,
+  anonKey?: string
+): { url: string; anonKey: string } => {
   let targetUrl = url;
   let targetKey = anonKey;
 
   if (!targetUrl || !targetKey) {
     try {
-      const saved = typeof window !== 'undefined' ? localStorage.getItem('geckops_supabase_config') : null;
+      const saved =
+        typeof window !== 'undefined' ? localStorage.getItem('geckops_supabase_config') : null;
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.url && parsed.anonKey) {
+        if (isValidSupabaseUrl(parsed?.url) && typeof parsed?.anonKey === 'string' && parsed.anonKey.trim().length > 20) {
           targetUrl = parsed.url;
           targetKey = parsed.anonKey;
         }
       }
     } catch {
-      // fallback
+      // fallback to default credentials
     }
   }
 
-  const cleanUrl = sanitizeSupabaseUrl(targetUrl || DEFAULT_SUPABASE_CONFIG.url);
+  const cleanUrl = isValidSupabaseUrl(targetUrl)
+    ? sanitizeSupabaseUrl(targetUrl!)
+    : DEFAULT_SUPABASE_CONFIG.url;
   const cleanKey = (targetKey || DEFAULT_SUPABASE_CONFIG.anonKey).trim();
+
+  return { url: cleanUrl, anonKey: cleanKey };
+};
+
+const isTransientNetworkError = (message?: string): boolean => {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('failed to fetch') ||
+    lower.includes('load failed') ||
+    lower.includes('networkerror') ||
+    lower.includes('network request failed') ||
+    lower.includes('fetch') ||
+    lower.includes('abort') ||
+    lower.includes('timeout') ||
+    lower.includes('connection')
+  );
+};
+
+const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Singleton client instance
+let supabaseInstance: SupabaseClient | null = null;
+
+export const getSupabaseClient = (url?: string, anonKey?: string): SupabaseClient => {
+  const { url: cleanUrl, anonKey: cleanKey } = resolveSupabaseCredentials(url, anonKey);
 
   if (!supabaseInstance) {
     supabaseInstance = createClient(cleanUrl, cleanKey, {
@@ -55,8 +90,7 @@ export const getSupabaseClient = (url?: string, anonKey?: string): SupabaseClien
 };
 
 export const reconfigureSupabaseClient = (url: string, anonKey: string): SupabaseClient => {
-  const targetUrl = sanitizeSupabaseUrl(url || DEFAULT_SUPABASE_CONFIG.url);
-  const targetKey = (anonKey || DEFAULT_SUPABASE_CONFIG.anonKey).trim();
+  const { url: targetUrl, anonKey: targetKey } = resolveSupabaseCredentials(url, anonKey);
   supabaseInstance = createClient(targetUrl, targetKey);
   return supabaseInstance;
 };
@@ -357,14 +391,20 @@ export const supabaseService = {
     }
   },
 
-  // Payments: Fetch
-  async fetchPayments(): Promise<{ payments: PaymentRecord[] | null; error?: string }> {
+  // Payments: Fetch (opcionalmente filtrado por studentId para evitar descargas pesadas en celulares de padres/alumnos)
+  async fetchPayments(studentId?: string): Promise<{ payments: PaymentRecord[] | null; error?: string }> {
     try {
       const client = getSupabaseClient();
-      const { data, error } = await client
+      let query = client
         .from('payments')
         .select('*')
         .order('reported_date', { ascending: false });
+
+      if (studentId && studentId.trim()) {
+        query = query.eq('student_id', studentId.trim());
+      }
+
+      const { data, error } = await query;
 
       if (error) {
         return { payments: null, error: error.message };
@@ -375,20 +415,101 @@ export const supabaseService = {
     }
   },
 
-  // Payments: Upsert
+  // Payments: Upsert con reintento automático y conexión REST limpia ante cortes móviles ("Failed to fetch")
   async upsertPayment(payment: PaymentRecord): Promise<{ success: boolean; error?: string }> {
+    const row = mapPaymentToRow(payment);
+    const primaryCreds = resolveSupabaseCredentials();
+
+    const tryDirectRestUpsert = async (
+      creds: { url: string; anonKey: string },
+      timeoutMs: number
+    ): Promise<{ success: boolean; error?: string }> => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      try {
+        const res = await fetch(`${creds.url}/rest/v1/payments?on_conflict=id`, {
+          method: 'POST',
+          cache: 'no-store',
+          credentials: 'omit',
+          mode: 'cors',
+          signal: controller?.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: creds.anonKey,
+            Authorization: `Bearer ${creds.anonKey}`,
+            Prefer: 'resolution=merge-duplicates,return=minimal',
+          },
+          body: JSON.stringify(row),
+        });
+
+        if (!res.ok) {
+          let errMsg = `Error del servidor (${res.status})`;
+          try {
+            const parsed = await res.json();
+            if (parsed?.message) errMsg = parsed.message;
+          } catch {
+            // ignore non-JSON body
+          }
+          return { success: false, error: errMsg };
+        }
+
+        return { success: true };
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'Failed to fetch' };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    let lastError = '';
+
+    // Intento 1: Cliente Supabase estándar
     try {
       const client = getSupabaseClient();
-      const row = mapPaymentToRow(payment);
       const { error } = await client.from('payments').upsert(row, { onConflict: 'id' });
-      if (error) {
-        console.warn('Supabase upsertPayment error:', error.message);
-        return { success: false, error: error.message };
+      if (!error) return { success: true };
+      lastError = error.message || 'Error al guardar pago';
+      if (!isTransientNetworkError(lastError)) {
+        console.warn('Supabase upsertPayment error:', lastError);
+        return { success: false, error: lastError };
       }
-      return { success: true };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      lastError = err?.message || 'Failed to fetch';
     }
+
+    // Intentos 2 y 3: Reintento con espera progresiva y petición REST fresca (sin socket HTTP/2 colgado)
+    const retryDelays = [700, 1600];
+    for (let i = 0; i < retryDelays.length; i++) {
+      await waitMs(retryDelays[i]);
+      const directRes = await tryDirectRestUpsert(primaryCreds, 25000);
+      if (directRes.success) return { success: true };
+      lastError = directRes.error || lastError;
+
+      // Si había una configuración personalizada en localStorage que falló, probar con credenciales oficiales
+      if (
+        isTransientNetworkError(lastError) &&
+        primaryCreds.url !== DEFAULT_SUPABASE_CONFIG.url
+      ) {
+        const defaultRes = await tryDirectRestUpsert(
+          { url: DEFAULT_SUPABASE_CONFIG.url, anonKey: DEFAULT_SUPABASE_CONFIG.anonKey },
+          25000
+        );
+        if (defaultRes.success) return { success: true };
+      }
+
+      if (!isTransientNetworkError(lastError)) {
+        return { success: false, error: lastError };
+      }
+    }
+
+    // Mensaje claro en español en lugar de "TypeError: Failed to fetch"
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const friendlyError = isOffline
+      ? 'Tu dispositivo parece estar sin conexión a internet. Conéctate a WiFi o datos móviles e intenta enviar nuevamente.'
+      : 'La conexión a internet se interrumpió al enviar el comprobante. Espera un par de segundos, verifica tu señal y vuelve a tocar el botón de envío.';
+
+    console.warn('Supabase upsertPayment failed after retries:', lastError);
+    return { success: false, error: friendlyError };
   },
 
   // Payments: Delete single
