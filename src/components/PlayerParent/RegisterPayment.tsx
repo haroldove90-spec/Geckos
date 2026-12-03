@@ -1,5 +1,12 @@
-import React, { useState } from 'react';
-import { Student, PaymentRecord, PaymentMethod, PaymentType, ExtraPaymentCategory } from '../../types';
+import React, { useState, useEffect } from 'react';
+import {
+  Student,
+  PaymentRecord,
+  PaymentMethod,
+  PaymentType,
+  ExtraPaymentCategory,
+  BillingCycle,
+} from '../../types';
 import {
   Upload,
   Calendar,
@@ -21,7 +28,11 @@ import {
   MessageCircle,
   FileText,
 } from 'lucide-react';
-import { getCurrentMonthConceptLabel, getStudentEffectiveBilling } from '../../utils/billingUtils';
+import {
+  getCurrentMonthConceptLabel,
+  getDynamicMonthlyOptions,
+  getStudentEffectiveBilling,
+} from '../../utils/billingUtils';
 
 /**
  * Comprime imágenes de comprobantes (capturas de celular/fotos) en JPEG legible (~70–180 KB)
@@ -93,6 +104,8 @@ const compressReceiptImage = (file: File): Promise<string> => {
 interface Props {
   currentStudent: Student;
   payments?: PaymentRecord[];
+  cycles?: BillingCycle[];
+  initialPaymentType?: PaymentType;
   adminWhatsappPhone?: string;
   onSubmitPayment: (
     newPayment: Omit<PaymentRecord, 'id' | 'reportedDate' | 'status'>
@@ -193,25 +206,38 @@ const EXTRA_CATEGORIES: {
 export const RegisterPayment: React.FC<Props> = ({
   currentStudent,
   payments = [],
+  cycles = [],
+  initialPaymentType,
   adminWhatsappPhone,
   onSubmitPayment,
   onNavigateToHistory,
 }) => {
   // Payment Type: Mensualidad vs Extra
-  const [paymentType, setPaymentType] = useState<PaymentType>('mensualidad');
+  const [paymentType, setPaymentType] = useState<PaymentType>(initialPaymentType || 'mensualidad');
 
-  const effectiveBilling = getStudentEffectiveBilling(currentStudent, payments);
+  useEffect(() => {
+    if (initialPaymentType) {
+      setPaymentType(initialPaymentType);
+    }
+  }, [initialPaymentType]);
+
+  const effectiveBilling = getStudentEffectiveBilling(currentStudent, payments, cycles);
   const effectiveMonthlyTotal =
     effectiveBilling.effectiveBalance > 0
       ? effectiveBilling.effectiveBalance
       : currentStudent.monthlyFee || 0;
 
-  // Mensualidad form state
-  const defaultMonthConcept = getCurrentMonthConceptLabel();
+  // Mensualidad form state (opciones dinámicas por mes actual y ciclos activos)
+  const monthlyOptions = getDynamicMonthlyOptions(cycles);
+  const defaultMonthConcept = monthlyOptions[0] || getCurrentMonthConceptLabel();
   const [monthlyConcept, setMonthlyConcept] = useState(defaultMonthConcept);
   const [monthlyAmount, setMonthlyAmount] = useState<string>(
     effectiveMonthlyTotal > 0 ? String(effectiveMonthlyTotal) : '600'
   );
+
+  useEffect(() => {
+    setMonthlyAmount(effectiveMonthlyTotal > 0 ? String(effectiveMonthlyTotal) : '600');
+  }, [currentStudent.id]);
 
   // Extra payment form state
   const [extraCategory, setExtraCategory] = useState<ExtraPaymentCategory>('torneo');
@@ -676,13 +702,11 @@ export const RegisterPayment: React.FC<Props> = ({
                   onChange={(e) => setMonthlyConcept(e.target.value)}
                   className="w-full px-3 py-2.5 bg-white border border-neutral-200 rounded-xl focus:outline-none focus:border-[#363435] text-neutral-900 font-medium"
                 >
-                  {!['Mensualidad Septiembre 2026 (Adeudo)', 'Mensualidad Octubre 2026', 'Mensualidad Noviembre 2026', 'Mensualidad Diciembre 2026'].includes(defaultMonthConcept) && (
-                    <option value={defaultMonthConcept}>{defaultMonthConcept}</option>
-                  )}
-                  <option value="Mensualidad Noviembre 2026">Mensualidad Noviembre 2026</option>
-                  <option value="Mensualidad Diciembre 2026">Mensualidad Diciembre 2026</option>
-                  <option value="Mensualidad Octubre 2026">Mensualidad Octubre 2026</option>
-                  <option value="Mensualidad Septiembre 2026 (Adeudo)">Mensualidad Septiembre 2026 (Adeudo)</option>
+                  {monthlyOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
                 </select>
               </div>
 

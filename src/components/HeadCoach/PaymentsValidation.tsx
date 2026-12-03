@@ -27,6 +27,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { EditPaymentModal } from './EditPaymentModal';
+import { ReceiptMediaViewer } from '../ReceiptMediaViewer';
 import { findDuplicatePayments, getPaymentPartialMeta } from '../../utils/billingUtils';
 
 interface Props {
@@ -682,14 +683,12 @@ export const PaymentsValidation: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Imagen del comprobante */}
-            <div className="rounded-xl overflow-hidden bg-neutral-900 max-h-[380px] flex items-center justify-center border border-neutral-200">
-              <img
-                src={previewPayment.receiptUrl}
-                alt="Comprobante bancario"
-                className="max-h-[360px] w-full object-contain"
-              />
-            </div>
+            {/* Imagen o PDF del comprobante (carga bajo demanda desde Supabase) */}
+            <ReceiptMediaViewer
+              paymentId={previewPayment.id}
+              receiptUrl={previewPayment.receiptUrl}
+              title={`Comprobante_${previewPayment.studentName}`}
+            />
 
             {/* Acciones en Modal */}
             <div className="mt-4 pt-3 border-t border-neutral-100 flex items-center justify-between gap-2">

@@ -202,6 +202,11 @@ export const authenticateUser = (
       });
     }
 
+    // Bloquear acceso si el alumno vinculado fue desactivado por el administrador
+    if (matchedSt && matchedSt.isActive === false && (systemUser.role === 'player' || systemUser.role === 'parent')) {
+      return { success: false, error: 'El registro del alumno se encuentra inactivo. Contacta a administración.' };
+    }
+
     return { success: true, user: systemUser, student: matchedSt };
   }
 
@@ -236,19 +241,13 @@ export const authenticateUser = (
       s.username && s.username.trim().toLowerCase() === identifier
     );
 
-    // Coincidencia por nombre completo del alumno (con tolerancia a acentos)
+    // Coincidencia exacta por nombre completo del alumno (sin acentos ni mayúsculas)
     const sNameNorm = normalizeAuthText(s.fullName);
-    const nameMatch =
-      Boolean(sNameNorm) &&
-      (sNameNorm === normIdentifier ||
-        (normIdentifier.length >= 4 && (sNameNorm.includes(normIdentifier) || normIdentifier.includes(sNameNorm))));
+    const nameMatch = Boolean(sNameNorm) && sNameNorm === normIdentifier;
 
-    // Coincidencia por nombre del tutor (para padres de familia)
+    // Coincidencia exacta por nombre completo del tutor (para padres de familia)
     const tutorNameNorm = s.tutorName ? normalizeAuthText(s.tutorName) : '';
-    const tutorNameMatch =
-      Boolean(tutorNameNorm) &&
-      (tutorNameNorm === normIdentifier ||
-        (normIdentifier.length >= 4 && (tutorNameNorm.includes(normIdentifier) || normIdentifier.includes(tutorNameNorm))));
+    const tutorNameMatch = Boolean(tutorNameNorm) && tutorNameNorm === normIdentifier;
 
     // Coincidencia por ID único de estudiante
     const idMatch = s.id.toLowerCase() === identifier;
@@ -262,10 +261,10 @@ export const authenticateUser = (
     }
 
     // Validación de contraseñas permitidas para el alumno / tutor:
-    // a) Contraseña elegida por el usuario en el registro (CRÍTICO: ahora plenamente respetada)
-    const hasCustomPass = Boolean(matchedStudent.password && matchedStudent.password.trim() === password);
+    const hasConfiguredCustomPass = Boolean(matchedStudent.password && matchedStudent.password.trim().length > 0);
+    const hasCustomPass = Boolean(hasConfiguredCustomPass && matchedStudent.password!.trim() === password);
 
-    // b) Contraseña con dígitos del teléfono registrado
+    // Contraseña con dígitos del teléfono registrado (respaldo válido)
     const passDigits = normalizePhoneDigits(password);
     const sWhatsappDigits = normalizePhoneDigits(matchedStudent.whatsapp);
     const sTutorDigits = normalizePhoneDigits(matchedStudent.tutorPhone);
@@ -276,19 +275,16 @@ export const authenticateUser = (
       )
     );
 
-    // c) Contraseñas comodín del club
-    const hasDefaultPass = password === 'geckos2026' || password === '123456';
+    // Solo permitir clave temporal 'geckos2026' si el alumno todavía NO configuró contraseña propia
+    const hasInitialFallbackPass = !hasConfiguredCustomPass && password === 'geckos2026';
 
-    // d) Número de dorsal
-    const hasJerseyPass = Boolean(matchedStudent.jerseyNumber && String(matchedStudent.jerseyNumber) === password);
-
-    // e) Coincidencia directa de texto con el WhatsApp
+    // Coincidencia directa de texto con el WhatsApp
     const hasExactPhoneStr = Boolean(
       (matchedStudent.whatsapp && password === matchedStudent.whatsapp.trim()) ||
       (matchedStudent.tutorPhone && password === matchedStudent.tutorPhone.trim())
     );
 
-    const isStudentPassValid = hasCustomPass || hasPhonePass || hasDefaultPass || hasJerseyPass || hasExactPhoneStr;
+    const isStudentPassValid = hasCustomPass || hasPhonePass || hasInitialFallbackPass || hasExactPhoneStr;
 
     if (isStudentPassValid) {
       const isMinor = matchedStudent.registrationType === 'minor';
@@ -374,7 +370,7 @@ export const registerCoach = async (coachData: {
   const updatedUsers = [...users, newCoach];
   saveStoredUsers(updatedUsers);
 
-  // Sincronizar con Supabase
+  // Sincronizar con Supabase (incluyendo sede asignada)
   try {
     const client = getSupabaseClient();
     await client.from('system_users').upsert({
@@ -384,6 +380,7 @@ export const registerCoach = async (coachData: {
       password: newCoach.password,
       phone: newCoach.phone,
       email: newCoach.email,
+      campus: newCoach.campus || 'Tlalnepantla',
       role: newCoach.role,
       is_active: newCoach.isActive,
     });
@@ -411,6 +408,7 @@ export const updateCoach = async (coach: SystemUser): Promise<{ success: boolean
       password: coach.password,
       phone: coach.phone,
       email: coach.email,
+      campus: coach.campus || 'Tlalnepantla',
       role: coach.role,
       is_active: coach.isActive,
     });
@@ -485,21 +483,22 @@ export const syncUsersFromSupabase = async (): Promise<SystemUser[]> => {
         createdAt: d.created_at,
       }));
 
-      // Fusionar asegurando que los usuarios locales existentes nunca se pierdan
+      // Supabase es la fuente autoritativa remota (evita que usuarios/coaches eliminados queden como fantasmas en otros equipos)
       const userMap = new Map<string, SystemUser>();
       const localUsers = getStoredUsers();
-      localUsers.forEach((u) => userMap.set(u.username.toLowerCase(), u));
+      const localByUsername = new Map(localUsers.map((u) => [u.username.toLowerCase(), u]));
 
       mapped.forEach((u) => {
-        const existing = userMap.get(u.username.toLowerCase());
+        const local = localByUsername.get(u.username.toLowerCase());
         userMap.set(u.username.toLowerCase(), {
-          ...(existing || {}),
           ...u,
-          password: u.password || existing?.password || '',
+          password: u.password || local?.password || '',
+          avatarUrl: u.avatarUrl || local?.avatarUrl || '',
         });
       });
+
       DEFAULT_ADMIN_USERS.forEach((a) => {
-        const exist = userMap.get(a.username.toLowerCase());
+        const exist = userMap.get(a.username.toLowerCase()) || localByUsername.get(a.username.toLowerCase());
         userMap.set(a.username.toLowerCase(), {
           ...a,
           ...(exist || {}),
@@ -521,6 +520,48 @@ export const syncUsersFromSupabase = async (): Promise<SystemUser[]> => {
     console.info('Aviso Supabase usuarios sync:', err);
   }
   return getStoredUsers();
+};
+
+/**
+ * Sincronizar cambios de un alumno en la caché local de system_users
+ */
+export const syncStudentInStoredUsers = (student: Student): void => {
+  const users = getStoredUsers();
+  const isMinor = student.registrationType === 'minor';
+  const displayName = isMinor ? (student.tutorName || student.fullName) : student.fullName;
+  const idx = users.findIndex(
+    (u) => u.assignedStudentId === student.id || u.id === `user-${student.id}`
+  );
+  if (idx !== -1) {
+    const existing = users[idx];
+    const updated: SystemUser = {
+      ...existing,
+      name: displayName,
+      phone: student.whatsapp || student.tutorPhone || existing.phone,
+      email: student.email || student.tutorEmail || existing.email,
+      campus: student.campus || existing.campus,
+      isActive: student.isActive !== false,
+      password: student.password?.trim() ? student.password.trim() : existing.password,
+      avatarUrl: student.photoUrl || existing.avatarUrl,
+    };
+    const next = [...users];
+    next[idx] = updated;
+    saveStoredUsers(next);
+  }
+};
+
+/**
+ * Remover cuentas locales vinculadas a alumnos eliminados
+ */
+export const removeStudentUsersLocally = (studentIds: string[]): void => {
+  if (studentIds.length === 0) return;
+  const idSet = new Set(studentIds);
+  const userIdSet = new Set(studentIds.map((id) => `user-${id}`));
+  const users = getStoredUsers();
+  const filtered = users.filter(
+    (u) => !userIdSet.has(u.id) && !(u.assignedStudentId && idSet.has(u.assignedStudentId))
+  );
+  saveStoredUsers(filtered);
 };
 
 /**
@@ -584,6 +625,8 @@ export const updateUserProfile = async (
       email: updatedUser.email,
       phone: updatedUser.phone,
       role: updatedUser.role,
+      campus: updatedUser.campus || 'Tlalnepantla',
+      assigned_student_id: updatedUser.assignedStudentId || null,
       avatar_url: updatedUser.avatarUrl,
       is_active: updatedUser.isActive !== false,
     });

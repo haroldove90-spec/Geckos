@@ -191,8 +191,11 @@ export const mapRowToPayment = (row: any): PaymentRecord => {
   };
 };
 
-export const mapPaymentToRow = (payment: PaymentRecord): any => {
-  return {
+export const PAYMENT_LIST_COLUMNS =
+  'id, student_id, student_name, coach_id, coach_name, payment_type, extra_category, event_name, concept, amount, payment_date, reported_date, method, reference_number, status, reviewed_date, reviewed_by, rejection_reason, receipt_folio, notes, is_partial, expected_amount, remaining_balance';
+
+export const mapPaymentToRow = (payment: PaymentRecord, includeReceipt = true): any => {
+  const base: Record<string, any> = {
     id: payment.id,
     student_id: payment.studentId,
     student_name: payment.studentName,
@@ -207,7 +210,6 @@ export const mapPaymentToRow = (payment: PaymentRecord): any => {
     reported_date: payment.reportedDate,
     method: payment.method,
     reference_number: payment.referenceNumber,
-    receipt_url: payment.receiptUrl,
     status: payment.status,
     reviewed_date: payment.reviewedDate || null,
     reviewed_by: payment.reviewedBy || null,
@@ -218,6 +220,10 @@ export const mapPaymentToRow = (payment: PaymentRecord): any => {
     expected_amount: payment.expectedAmount ?? null,
     remaining_balance: payment.remainingBalance ?? null,
   };
+  if (includeReceipt && payment.receiptUrl) {
+    base.receipt_url = payment.receiptUrl;
+  }
+  return base;
 };
 
 // API Services
@@ -352,7 +358,7 @@ export const supabaseService = {
     }
   },
 
-  // Students: Toggle Active/Inactive
+  // Students: Toggle Active/Inactive (también sincroniza system_users)
   async toggleStudentActive(id: string, isActive: boolean): Promise<{ success: boolean; error?: string }> {
     try {
       const client = getSupabaseClient();
@@ -365,13 +371,20 @@ export const supabaseService = {
         console.warn('Supabase toggleStudentActive error:', error.message);
         return { success: false, error: error.message };
       }
+
+      // Sincronizar estado activo/inactivo en la cuenta de acceso vinculada
+      await client
+        .from('system_users')
+        .update({ is_active: isActive })
+        .or(`assigned_student_id.eq.${id},id.eq.user-${id}`);
+
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };
     }
   },
 
-  // Students: Bulk Toggle Active/Inactive
+  // Students: Bulk Toggle Active/Inactive (también sincroniza system_users)
   async bulkToggleStudentsActive(ids: string[], isActive: boolean): Promise<{ success: boolean; error?: string }> {
     if (ids.length === 0) return { success: true };
     try {
@@ -385,19 +398,110 @@ export const supabaseService = {
         console.warn('Supabase bulkToggleStudentsActive error:', error.message);
         return { success: false, error: error.message };
       }
+
+      const userIds = ids.map((id) => `user-${id}`);
+      await client.from('system_users').update({ is_active: isActive }).in('assigned_student_id', ids);
+      await client.from('system_users').update({ is_active: isActive }).in('id', userIds);
+
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };
     }
   },
 
-  // Payments: Fetch (opcionalmente filtrado por studentId para evitar descargas pesadas en celulares de padres/alumnos)
-  async fetchPayments(studentId?: string): Promise<{ payments: PaymentRecord[] | null; error?: string }> {
+  // Sincronizar datos de un alumno hacia su cuenta vinculada en system_users (crear o actualizar)
+  async syncStudentSystemUser(student: Student): Promise<{ success: boolean; error?: string }> {
     try {
       const client = getSupabaseClient();
+      const isMinor = student.registrationType === 'minor';
+      const role = isMinor ? 'parent' : 'player';
+      const displayName = isMinor ? (student.tutorName || student.fullName) : student.fullName;
+      const username =
+        student.username?.trim().toLowerCase() ||
+        student.whatsapp?.trim() ||
+        student.tutorPhone?.trim() ||
+        student.id;
+      const phone = student.whatsapp || student.tutorPhone || '';
+      const email = student.email || student.tutorEmail || '';
+
+      // Buscar usuario existente vinculado por assigned_student_id o id convencional
+      const { data: existingByStudent } = await client
+        .from('system_users')
+        .select('id, username, password')
+        .or(`assigned_student_id.eq.${student.id},id.eq.user-${student.id}`)
+        .limit(1)
+        .maybeSingle();
+
+      if (existingByStudent) {
+        const updatePayload: Record<string, any> = {
+          name: displayName,
+          phone,
+          email,
+          campus: student.campus || 'Tlalnepantla',
+          is_active: student.isActive !== false,
+          assigned_student_id: student.id,
+        };
+        if (student.photoUrl) {
+          updatePayload.avatar_url = student.photoUrl;
+        }
+        if (student.password && student.password.trim()) {
+          updatePayload.password = student.password.trim();
+        }
+        const { error } = await client
+          .from('system_users')
+          .update(updatePayload)
+          .eq('id', existingByStudent.id);
+        if (error) return { success: false, error: error.message };
+        return { success: true };
+      }
+
+      // Evitar colisión de username si ya pertenece a otro usuario (por ej. cuenta compartida de papá con hermanos)
+      const { data: existingByUsername } = await client
+        .from('system_users')
+        .select('id')
+        .eq('username', username)
+        .maybeSingle();
+
+      if (existingByUsername) {
+        // Ya existe cuenta para este username (ej. padre con múltiples hijos): actualizar metadatos no destructivos
+        return { success: true };
+      }
+
+      const insertPayload: Record<string, any> = {
+        id: `user-${student.id}`,
+        name: displayName,
+        username,
+        password: student.password?.trim() || (phone.replace(/\D/g, '').slice(-10) || 'geckos2026'),
+        phone,
+        email,
+        role,
+        campus: student.campus || 'Tlalnepantla',
+        assigned_student_id: student.id,
+        is_active: student.isActive !== false,
+        avatar_url: student.photoUrl || null,
+      };
+      const { error } = await client.from('system_users').upsert(insertPayload, { onConflict: 'id' });
+      if (error) return { success: false, error: error.message };
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Error sincronizando usuario' };
+    }
+  },
+
+  // Payments: Fetch ligero para Admin/Coach (sin receipt_url Base64 pesado) o completo por alumno
+  async fetchPayments(
+    studentId?: string,
+    options?: { includeReceipts?: boolean }
+  ): Promise<{ payments: PaymentRecord[] | null; error?: string }> {
+    try {
+      const client = getSupabaseClient();
+      const shouldIncludeReceipts =
+        options?.includeReceipts !== undefined ? options.includeReceipts : Boolean(studentId && studentId.trim());
+      const selectCols = shouldIncludeReceipts ? '*' : PAYMENT_LIST_COLUMNS;
+
       let query = client
         .from('payments')
-        .select('*')
+        .select(selectCols)
         .order('reported_date', { ascending: false });
 
       if (studentId && studentId.trim()) {
@@ -415,10 +519,47 @@ export const supabaseService = {
     }
   },
 
-  // Payments: Upsert con reintento automático y conexión REST limpia ante cortes móviles ("Failed to fetch")
+  // Payments: Carga bajo demanda de la imagen/PDF del comprobante (ahorra >6 MB por sondeo)
+  async fetchPaymentReceipt(paymentId: string): Promise<{ receiptUrl: string | null; error?: string }> {
+    try {
+      const client = getSupabaseClient();
+      const { data, error } = await client
+        .from('payments')
+        .select('receipt_url')
+        .eq('id', paymentId)
+        .maybeSingle();
+
+      if (error) {
+        return { receiptUrl: null, error: error.message };
+      }
+      return { receiptUrl: data?.receipt_url || null };
+    } catch (err: any) {
+      return { receiptUrl: null, error: err?.message || 'Error al cargar comprobante' };
+    }
+  },
+
+  // Payments: Upsert con reintento automático, preservación de receipt_url y conexión REST limpia
   async upsertPayment(payment: PaymentRecord): Promise<{ success: boolean; error?: string }> {
-    const row = mapPaymentToRow(payment);
+    const hasReceipt = Boolean(payment.receiptUrl && payment.receiptUrl.trim().length > 0);
+    const row = mapPaymentToRow(payment, hasReceipt);
     const primaryCreds = resolveSupabaseCredentials();
+
+    // Si es una actualización de metadatos (aprobar/rechazar/editar) sin receipt_url cargado en memoria,
+    // usamos UPDATE para garantizar que el comprobante guardado en BD nunca se borre.
+    if (!hasReceipt) {
+      try {
+        const client = getSupabaseClient();
+        const { id: _id, ...updateFields } = row;
+        const { error } = await client.from('payments').update(updateFields).eq('id', payment.id);
+        if (!error) return { success: true };
+        if (!isTransientNetworkError(error.message)) {
+          console.warn('Supabase updatePayment metadata error:', error.message);
+          return { success: false, error: error.message };
+        }
+      } catch {
+        // continuar a reintento REST
+      }
+    }
 
     const tryDirectRestUpsert = async (
       creds: { url: string; anonKey: string },
@@ -677,6 +818,22 @@ export const supabaseService = {
       const { error } = await client.from('system_notifications').delete().eq('id', id);
       if (error) {
         console.warn('Supabase deleteNotification error:', error.message);
+        return { success: false, error: error.message };
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  },
+
+  // Notifications: Delete multiple by IDs
+  async deleteNotificationsByIds(ids: string[]): Promise<{ success: boolean; error?: string }> {
+    if (ids.length === 0) return { success: true };
+    try {
+      const client = getSupabaseClient();
+      const { error } = await client.from('system_notifications').delete().in('id', ids);
+      if (error) {
+        console.warn('Supabase deleteNotificationsByIds error:', error.message);
         return { success: false, error: error.message };
       }
       return { success: true };
@@ -1000,6 +1157,16 @@ export const supabaseService = {
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'comunicados' },
+          () => onChange()
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'billing_cycles' },
+          () => onChange()
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'students' },
           () => onChange()
         )
         .subscribe();

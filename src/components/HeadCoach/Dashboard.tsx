@@ -101,7 +101,9 @@ export const HeadCoachDashboard: React.FC<Props> = ({
   const pendingValidationCount = pendingPayments.length;
   const pendingExtraCount = pendingPayments.filter((p) => p.paymentType === 'extra').length;
 
-  const studentBillings = scopedStudents.map((s) => ({
+  const activeScopedStudents = scopedStudents.filter((s) => s.isActive !== false);
+
+  const studentBillings = activeScopedStudents.map((s) => ({
     student: s,
     billing: getStudentEffectiveBilling(s, payments, cycles),
   }));
@@ -122,8 +124,8 @@ export const HeadCoachDashboard: React.FC<Props> = ({
     }));
 
   const collectionRate =
-    scopedStudents.length > 0
-      ? Math.round((upToDateStudentsCount / scopedStudents.length) * 100)
+    activeScopedStudents.length > 0
+      ? Math.round((upToDateStudentsCount / activeScopedStudents.length) * 100)
       : 0;
 
   return (
@@ -418,7 +420,7 @@ export const HeadCoachDashboard: React.FC<Props> = ({
               </div>
             </div>
             <div className="text-base sm:text-2xl font-extrabold text-purple-700 font-mono tabular-nums truncate">
-              {upToDateStudentsCount} <span className="text-[10px] sm:text-xs font-sans text-neutral-500 font-normal">de {scopedStudents.length}</span>
+              {upToDateStudentsCount} <span className="text-[10px] sm:text-xs font-sans text-neutral-500 font-normal">de {activeScopedStudents.length}</span>
             </div>
             <p className="text-[10px] sm:text-[11px] text-neutral-500 mt-1 truncate">
               Con pagos al día

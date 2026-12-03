@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { SystemUser, Student, StudentCategory } from '../types';
 import {
   User,
@@ -37,6 +37,11 @@ export const UserProfileModule: React.FC<Props> = ({
   onUpdateStudent,
 }) => {
   // Personal Info Form State
+  const isAdminUser =
+    currentUser?.role === 'head_coach' ||
+    currentUser?.username?.toLowerCase() === 'haroldo90' ||
+    currentUser?.username?.toLowerCase() === 'clubgeckosvoleibol';
+  const isParentRole = currentUser?.role === 'parent';
   const isPlayerOrParent =
     currentUser?.role === 'player' ||
     (currentUser?.role as string) === 'parent' ||
@@ -62,6 +67,25 @@ export const UserProfileModule: React.FC<Props> = ({
     currentUser?.avatarUrl || currentStudent?.photoUrl || ''
   );
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+
+  // Sincronizar campos si cambia el usuario o el hijo seleccionado
+  useEffect(() => {
+    setName(currentUser?.name || currentStudent?.fullName || '');
+    setEmail(currentUser?.email || currentStudent?.tutorEmail || '');
+    setPhone(currentUser?.phone || currentStudent?.whatsapp || '');
+    setAvatarUrl(currentUser?.avatarUrl || currentStudent?.photoUrl || '');
+    if (currentStudent) {
+      setBirthDate(currentStudent.birthDate || '');
+      setCategory(currentStudent.category || 'Sub 23');
+      setJerseyNumber(currentStudent.jerseyNumber || 0);
+      setBranch(currentStudent.branch || 'Femenil');
+      setAllergies(currentStudent.allergies || 'Ninguna reportada');
+      setChronicCondition(currentStudent.chronicCondition || 'Ninguna');
+      setEmergencyPhone(currentStudent.emergencyPhone || '');
+      setTutorName(currentStudent.tutorName || '');
+      setTutorPhone(currentStudent.tutorPhone || '');
+    }
+  }, [currentUser?.id, currentStudent?.id]);
 
   // Password Change State
   const [currentPassword, setCurrentPassword] = useState('');
@@ -218,22 +242,22 @@ NOTIFY pgrst, 'reload schema';
         }
       }
 
-      // 2. If student, update Student record
+      // 2. Si es cuenta de Alumno o Padre, actualizar el expediente de forma segura
+      // CRÍTICO: Si es Padre de familia (parent), NO sobrescribir el nombre completo del hijo con el nombre del papá.
       if (currentStudent && onUpdateStudent) {
         const updatedStudent: Student = {
           ...currentStudent,
-          fullName: name.trim(),
-          whatsapp: phone.trim(),
+          fullName: isParentRole ? currentStudent.fullName : name.trim(),
+          whatsapp: isParentRole ? (currentStudent.whatsapp || phone.trim()) : phone.trim(),
+          email: isParentRole ? currentStudent.email : (email.trim() || currentStudent.email),
           tutorEmail: email.trim() || currentStudent.tutorEmail,
           birthDate,
-          category,
           jerseyNumber: Number(jerseyNumber) || 0,
-          branch,
           allergies: allergies.trim() || 'Ninguna reportada',
           chronicCondition: chronicCondition.trim() || 'Ninguna',
           emergencyPhone: emergencyPhone.trim() || phone.trim(),
-          tutorName: tutorName.trim() || currentStudent.tutorName,
-          tutorPhone: tutorPhone.trim() || currentStudent.tutorPhone,
+          tutorName: isParentRole ? (name.trim() || tutorName.trim() || currentStudent.tutorName) : (tutorName.trim() || currentStudent.tutorName),
+          tutorPhone: isParentRole ? (phone.trim() || tutorPhone.trim() || currentStudent.tutorPhone) : (tutorPhone.trim() || currentStudent.tutorPhone),
           photoUrl: avatarUrl,
         };
         onUpdateStudent(updatedStudent);
@@ -283,6 +307,14 @@ NOTIFY pgrst, 'reload schema';
 
       if (res.user) {
         onUpdateUser(res.user);
+      }
+
+      // Sincronizar también la nueva contraseña en el registro del alumno (students)
+      if (currentStudent && onUpdateStudent) {
+        onUpdateStudent({
+          ...currentStudent,
+          password: newPassword.trim(),
+        });
       }
 
       setCurrentPassword('');
@@ -395,14 +427,16 @@ NOTIFY pgrst, 'reload schema';
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => setShowSqlCard(!showSqlCard)}
-                className="px-3 py-1.5 bg-neutral-50 hover:bg-neutral-100 text-neutral-600 border border-neutral-200 text-xs font-medium rounded-xl transition flex items-center gap-1.5"
-              >
-                <FileCode2 className="w-3.5 h-3.5 text-neutral-500" />
-                <span>SQL Supabase</span>
-              </button>
+              {isAdminUser && (
+                <button
+                  type="button"
+                  onClick={() => setShowSqlCard(!showSqlCard)}
+                  className="px-3 py-1.5 bg-neutral-50 hover:bg-neutral-100 text-neutral-600 border border-neutral-200 text-xs font-medium rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-neutral-500" />
+                  <span>SQL Supabase</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -525,37 +559,26 @@ NOTIFY pgrst, 'reload schema';
               <>
                 <div>
                   <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Categoría Deportiva
+                    Categoría Deportiva (Asignada por el Club)
                   </label>
-                  <select
+                  <input
+                    type="text"
+                    disabled
                     value={category}
-                    onChange={(e) => setCategory(e.target.value as StudentCategory)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 text-sm focus:outline-none focus:border-[#363435] bg-neutral-50/50"
-                  >
-                    <option value="Sub 23">Sub 23</option>
-                    <option value="Juvenil">Juvenil</option>
-                    <option value="Infantil">Infantil</option>
-                    <option value="Mini">Mini</option>
-                    <option value="Sub-13">Sub-13</option>
-                    <option value="Sub-15">Sub-15</option>
-                    <option value="Sub-18">Sub-18</option>
-                    <option value="Libre Femenil">Libre Femenil</option>
-                    <option value="Libre Varonil">Libre Varonil</option>
-                  </select>
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 text-sm bg-neutral-100 text-neutral-600 cursor-not-allowed font-semibold"
+                  />
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Rama Deportiva
+                    Rama Deportiva (Asignada por el Club)
                   </label>
-                  <select
+                  <input
+                    type="text"
+                    disabled
                     value={branch}
-                    onChange={(e) => setBranch(e.target.value as 'Femenil' | 'Varonil')}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 text-sm focus:outline-none focus:border-[#363435] bg-neutral-50/50"
-                  >
-                    <option value="Femenil">Femenil</option>
-                    <option value="Varonil">Varonil</option>
-                  </select>
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 text-sm bg-neutral-100 text-neutral-600 cursor-not-allowed font-semibold"
+                  />
                 </div>
 
                 <div>

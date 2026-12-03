@@ -433,7 +433,7 @@ export const RegisteredStudentsModule: React.FC<Props> = ({
 
         <div className="flex flex-wrap items-center justify-between text-[11px] text-neutral-500 pt-1 gap-2">
           <div className="flex items-center gap-3">
-            <span>Mostrando <strong>{filtered.length}</strong> de <strong>{students.length}</strong> registros totales</span>
+            <span>Mostrando <strong>{filtered.length}</strong> de <strong>{scopedStudents.length}</strong> registros totales</span>
             {selectedIds.length > 0 && (
               <span className="font-bold text-[#363435] bg-amber-100 text-amber-900 px-2 py-0.5 rounded-full">
                 {selectedIds.length} seleccionados
@@ -497,29 +497,33 @@ export const RegisteredStudentsModule: React.FC<Props> = ({
               </button>
             )}
 
-            <button
-              onClick={handleBulkActivate}
-              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <Power className="w-3.5 h-3.5" />
-              <span>Activar</span>
-            </button>
+            {isAdmin && (
+              <>
+                <button
+                  onClick={handleBulkActivate}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  <span>Activar</span>
+                </button>
 
-            <button
-              onClick={handleBulkDeactivate}
-              className="px-3 py-1.5 rounded-xl bg-neutral-700 hover:bg-neutral-600 text-neutral-200 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <PowerOff className="w-3.5 h-3.5 text-amber-400" />
-              <span>Desactivar</span>
-            </button>
+                <button
+                  onClick={handleBulkDeactivate}
+                  className="px-3 py-1.5 rounded-xl bg-neutral-700 hover:bg-neutral-600 text-neutral-200 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <PowerOff className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Desactivar</span>
+                </button>
 
-            <button
-              onClick={() => setIsBulkDeleting(true)}
-              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Eliminar</span>
-            </button>
+                <button
+                  onClick={() => setIsBulkDeleting(true)}
+                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Eliminar</span>
+                </button>
+              </>
+            )}
 
             <button
               onClick={handleClearSelection}
@@ -746,28 +750,40 @@ export const RegisteredStudentsModule: React.FC<Props> = ({
 
                       {/* Estado Activo / Inactivo */}
                       <td className="py-3 px-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleSingleActive(student)}
-                          title={isActive ? 'Clic para desactivar alumno' : 'Clic para activar alumno'}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold cursor-pointer transition ${
-                            isActive
-                              ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                              : 'bg-neutral-200 text-neutral-700 hover:bg-neutral-300'
-                          }`}
-                        >
-                          {isActive ? (
-                            <>
-                              <Power className="w-3 h-3 text-emerald-700" />
-                              <span>Activo</span>
-                            </>
-                          ) : (
-                            <>
-                              <PowerOff className="w-3 h-3 text-neutral-500" />
-                              <span>Inactivo</span>
-                            </>
-                          )}
-                        </button>
+                        {isAdmin ? (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSingleActive(student)}
+                            title={isActive ? 'Clic para desactivar alumno' : 'Clic para activar alumno'}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold cursor-pointer transition ${
+                              isActive
+                                ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                                : 'bg-neutral-200 text-neutral-700 hover:bg-neutral-300'
+                            }`}
+                          >
+                            {isActive ? (
+                              <>
+                                <Power className="w-3 h-3 text-emerald-700" />
+                                <span>Activo</span>
+                              </>
+                            ) : (
+                              <>
+                                <PowerOff className="w-3 h-3 text-neutral-500" />
+                                <span>Inactivo</span>
+                              </>
+                            )}
+                          </button>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                              isActive
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-neutral-200 text-neutral-700'
+                            }`}
+                          >
+                            {isActive ? 'Activo' : 'Inactivo'}
+                          </span>
+                        )}
                       </td>
 
                       {/* Acciones Admin (Ver, Editar, Asignar Coach, Borrar, Desactivar) */}
@@ -795,25 +811,28 @@ export const RegisteredStudentsModule: React.FC<Props> = ({
                             <Eye className="w-3.5 h-3.5" />
                           </button>
 
-                          {/* Editar */}
-                          <button
-                            type="button"
-                            onClick={() => setEditingStudent({ ...student })}
-                            title="Editar información del alumno"
-                            className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 transition cursor-pointer"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
+                          {/* Editar y Borrar (Solo Admin) */}
+                          {isAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setEditingStudent({ ...student })}
+                                title="Editar información del alumno"
+                                className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 transition cursor-pointer"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
 
-                          {/* Borrar */}
-                          <button
-                            type="button"
-                            onClick={() => setStudentToDelete(student)}
-                            title="Eliminar registro"
-                            className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 transition cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                              <button
+                                type="button"
+                                onClick={() => setStudentToDelete(student)}
+                                title="Eliminar registro"
+                                className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -930,7 +949,7 @@ export const RegisteredStudentsModule: React.FC<Props> = ({
               </div>
 
               {/* Estado administrativo */}
-              {(() => {
+              {isAdmin && (() => {
                 const billing = getStudentEffectiveBilling(viewingStudent, payments, cycles);
                 return (
                   <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200 grid grid-cols-2 gap-2">
@@ -959,17 +978,19 @@ export const RegisteredStudentsModule: React.FC<Props> = ({
                 <Download className="w-4 h-4 text-amber-400" />
                 <span>Descargar PDF</span>
               </button>
-              <button
-                onClick={() => {
-                  const s = viewingStudent;
-                  setViewingStudent(null);
-                  setEditingStudent({ ...s });
-                }}
-                className="px-4 py-2.5 bg-blue-50 text-blue-700 font-bold rounded-xl text-xs hover:bg-blue-100 transition flex items-center gap-1.5 cursor-pointer"
-              >
-                <Edit2 className="w-3.5 h-3.5" />
-                <span>Editar</span>
-              </button>
+              {isAdmin && (
+                <button
+                  onClick={() => {
+                    const s = viewingStudent;
+                    setViewingStudent(null);
+                    setEditingStudent({ ...s });
+                  }}
+                  className="px-4 py-2.5 bg-blue-50 text-blue-700 font-bold rounded-xl text-xs hover:bg-blue-100 transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                  <span>Editar</span>
+                </button>
+              )}
               <button
                 onClick={() => setViewingStudent(null)}
                 className="px-4 py-2.5 bg-neutral-100 text-neutral-700 font-semibold rounded-xl text-xs hover:bg-neutral-200 transition cursor-pointer"

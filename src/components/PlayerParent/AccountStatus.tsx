@@ -1,5 +1,5 @@
 import React from 'react';
-import { Student, PaymentRecord, BillingCycle } from '../../types';
+import { Student, PaymentRecord, BillingCycle, PaymentType } from '../../types';
 import {
   CreditCard,
   CheckCircle2,
@@ -25,7 +25,7 @@ interface Props {
   onSelectStudent: (student: Student) => void;
   payments: PaymentRecord[];
   cycles?: BillingCycle[];
-  onNavigateToPay: () => void;
+  onNavigateToPay: (type?: PaymentType) => void;
   onNavigateToHistory: () => void;
   onViewDigitalReceipt: (payment: PaymentRecord) => void;
 }
@@ -198,7 +198,7 @@ export const AccountStatus: React.FC<Props> = ({
                 </div>
               </div>
               <button
-                onClick={onNavigateToPay}
+                onClick={() => onNavigateToPay('mensualidad')}
                 className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shrink-0 cursor-pointer shadow-xs"
               >
                 Pagar Ahora
@@ -315,7 +315,7 @@ export const AccountStatus: React.FC<Props> = ({
           <div className="space-y-2 pt-2 border-t border-neutral-100">
             {hasDebt ? (
               <button
-                onClick={onNavigateToPay}
+                onClick={() => onNavigateToPay('mensualidad')}
                 className="w-full py-3 rounded-xl bg-[#000000] hover:bg-[#363435] text-white font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer shadow-xs"
               >
                 <CreditCard className="w-4 h-4 text-amber-400" />
@@ -331,7 +331,7 @@ export const AccountStatus: React.FC<Props> = ({
               </button>
             ) : (
               <button
-                onClick={onNavigateToPay}
+                onClick={() => onNavigateToPay('mensualidad')}
                 className="w-full py-3 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-800 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
               >
                 <CreditCard className="w-4 h-4 text-[#363435]" />
@@ -341,7 +341,7 @@ export const AccountStatus: React.FC<Props> = ({
 
             {/* Botón directo para Pago Extra */}
             <button
-              onClick={onNavigateToPay}
+              onClick={() => onNavigateToPay('extra')}
               className="w-full py-2.5 rounded-xl border border-purple-200 bg-purple-50/70 hover:bg-purple-100/70 text-purple-900 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
             >
               <span>Reportar Pago Extra (Torneo / Kit)</span>

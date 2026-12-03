@@ -15,7 +15,11 @@ import {
   Trash2,
   FileDown,
 } from 'lucide-react';
-import { getStudentEffectiveBilling, getStudentOverdueInfo } from '../../utils/billingUtils';
+import {
+  getDefaultNewCycleMeta,
+  getStudentEffectiveBilling,
+  getStudentOverdueInfo,
+} from '../../utils/billingUtils';
 import { ExportPaymentsPdfModal } from './ExportPaymentsPdfModal';
 
 interface Props {
@@ -64,9 +68,10 @@ export const BillingAndReminders: React.FC<Props> = ({
   const [showCycleModal, setShowCycleModal] = useState(false);
   const [sentSuccessToast, setSentSuccessToast] = useState(false);
 
-  // New Cycle Form
-  const [cycleTitle, setCycleTitle] = useState('Mensualidad Noviembre 2026');
-  const [cycleDueDate, setCycleDueDate] = useState('2026-11-05');
+  // New Cycle Form (dinámico según mes actual)
+  const defaultNewCycle = getDefaultNewCycleMeta();
+  const [cycleTitle, setCycleTitle] = useState(defaultNewCycle.title);
+  const [cycleDueDate, setCycleDueDate] = useState(defaultNewCycle.dueDate);
   const [cycleFee, setCycleFee] = useState(800);
   const [cycleError, setCycleError] = useState<string | null>(null);
 
@@ -79,7 +84,10 @@ export const BillingAndReminders: React.FC<Props> = ({
   // Delete Cycle State
   const [cycleToDelete, setCycleToDelete] = useState<BillingCycle | null>(null);
 
+  const activeStudentsCount = students.filter((s) => s.isActive !== false).length;
+
   const overdueStudents = scopedStudents
+    .filter((s) => s.isActive !== false)
     .map((s) => {
       const billing = getStudentEffectiveBilling(s, payments, cycles);
       return {
@@ -126,9 +134,9 @@ export const BillingAndReminders: React.FC<Props> = ({
       period: targetPeriod,
       dueDate: cycleDueDate,
       defaultFee: cycleFee,
-      totalExpected: students.length * cycleFee,
+      totalExpected: activeStudentsCount * cycleFee,
       totalCollected: 0,
-      totalPending: students.length * cycleFee,
+      totalPending: activeStudentsCount * cycleFee,
       createdAt: new Date().toISOString().split('T')[0],
     };
     onGenerateCycle(newCycle);
@@ -152,7 +160,7 @@ export const BillingAndReminders: React.FC<Props> = ({
       dueDate: editDueDate,
       period: editDueDate.substring(0, 7),
       defaultFee: editFee,
-      totalExpected: students.length * editFee,
+      totalExpected: activeStudentsCount * editFee,
     };
 
     onUpdateCycle(updated);
@@ -201,13 +209,15 @@ export const BillingAndReminders: React.FC<Props> = ({
             </button>
           )}
 
-          <button
-            onClick={() => setShowCycleModal(true)}
-            className="flex items-center gap-2 px-4 py-2.5 bg-[#363435] hover:bg-[#000000] text-white text-xs font-bold rounded-xl shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4 text-amber-400" />
-            <span>Generar Nuevo Ciclo de Cobro</span>
-          </button>
+          {!isCoachAssistant && (
+            <button
+              onClick={() => setShowCycleModal(true)}
+              className="flex items-center gap-2 px-4 py-2.5 bg-[#363435] hover:bg-[#000000] text-white text-xs font-bold rounded-xl shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 text-amber-400" />
+              <span>Generar Nuevo Ciclo de Cobro</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -512,7 +522,7 @@ export const BillingAndReminders: React.FC<Props> = ({
               </div>
 
               <div className="p-3 rounded-xl bg-neutral-50 text-[11px] text-neutral-600">
-                Al confirmar, se programará la orden de cobro para los {students.length} alumnos registrados en Geckos Voleibol.
+                Al confirmar, se programará la orden de cobro para los {activeStudentsCount} alumnos activos en Geckos Voleibol (omitiendo cuentas inactivas o que ya cubrieron el periodo).
               </div>
 
               <div className="pt-2 flex gap-2">

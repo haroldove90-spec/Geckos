@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { EditPaymentModal } from './EditPaymentModal';
 import { ExportPaymentsPdfModal } from './ExportPaymentsPdfModal';
+import { ReceiptMediaViewer } from '../ReceiptMediaViewer';
 import {
   findDuplicatePayments,
   getPaymentPartialMeta,
@@ -231,13 +232,15 @@ export const PlayersManagement: React.FC<Props> = ({
             <span>Exportar PDF</span>
           </button>
 
-          <button
-            onClick={handleOpenAdd}
-            className="flex items-center gap-1.5 px-3.5 py-2 sm:px-4 sm:py-2.5 bg-[#363435] hover:bg-[#000000] text-white text-xs font-bold rounded-xl shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <UserPlus className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>Nueva Cuota / Alumno</span>
-          </button>
+          {isAdmin && (
+            <button
+              onClick={handleOpenAdd}
+              className="flex items-center gap-1.5 px-3.5 py-2 sm:px-4 sm:py-2.5 bg-[#363435] hover:bg-[#000000] text-white text-xs font-bold rounded-xl shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <UserPlus className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Nueva Cuota / Alumno</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -253,7 +256,7 @@ export const PlayersManagement: React.FC<Props> = ({
           }`}
         >
           <CreditCard className="w-3.5 h-3.5 text-[#363435]" />
-          <span>Pagos Registrados ({payments.length})</span>
+          <span>Pagos Registrados ({scopedPayments.length})</span>
         </button>
         <button
           type="button"
@@ -265,7 +268,7 @@ export const PlayersManagement: React.FC<Props> = ({
           }`}
         >
           <Users className="w-3.5 h-3.5 text-[#363435]" />
-          <span>Cuotas y Saldos ({students.length})</span>
+          <span>Cuotas y Saldos ({scopedStudents.length})</span>
         </button>
       </div>
 
@@ -331,8 +334,8 @@ export const PlayersManagement: React.FC<Props> = ({
         <div className="text-[11px] text-neutral-500 flex justify-between items-center pt-1">
           <span>
             {activeTab === 'payments'
-              ? `Mostrando ${filteredPayments.length} de ${payments.length} pagos registrados`
-              : `Mostrando ${filteredStudents.length} de ${students.length} alumnos registrados`}
+              ? `Mostrando ${filteredPayments.length} de ${scopedPayments.length} pagos registrados`
+              : `Mostrando ${filteredStudents.length} de ${scopedStudents.length} alumnos registrados`}
           </span>
           {(searchTerm || categoryFilter !== 'all' || statusFilter !== 'all' || paymentTypeFilter !== 'all') && (
             <button
@@ -504,19 +507,15 @@ export const PlayersManagement: React.FC<Props> = ({
                         </span>
                       </td>
 
-                      {/* Comprobante */}
+                      {/* Comprobante (carga bajo demanda para optimizar tráfico de red) */}
                       <td className="py-3 px-4 text-center">
-                        {pay.receiptUrl ? (
-                          <button
-                            onClick={() => setSelectedReceipt(pay)}
-                            className="px-2.5 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold inline-flex items-center gap-1 transition"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Ver Recibo</span>
-                          </button>
-                        ) : (
-                          <span className="text-[11px] text-neutral-400">Sin archivo</span>
-                        )}
+                        <button
+                          onClick={() => setSelectedReceipt(pay)}
+                          className="px-2.5 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Ver Recibo</span>
+                        </button>
                       </td>
 
                       {/* Acciones de Corrección y Eliminación para Admin */}
@@ -574,7 +573,7 @@ export const PlayersManagement: React.FC<Props> = ({
                   <th className="py-3 px-4">Papá / Tutor Vinculado</th>
                   <th className="py-3 px-4 text-right">Cuota Mensual</th>
                   <th className="py-3 px-4 text-center">Estado de Cuenta</th>
-                  <th className="py-3 px-4 text-center">Acciones</th>
+                  {isAdmin && <th className="py-3 px-4 text-center">Acciones</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100">
@@ -707,25 +706,27 @@ export const PlayersManagement: React.FC<Props> = ({
                       })()}
                     </td>
 
-                    {/* Acciones */}
-                    <td className="py-3 px-4 text-center">
-                      <div className="flex items-center justify-center gap-1.5">
-                        <button
-                          onClick={() => handleOpenEdit(student)}
-                          title="Editar alumno"
-                          className="p-1.5 rounded-lg text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 transition"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => setStudentToDelete(student)}
-                          title="Eliminar registro"
-                          className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
+                    {/* Acciones (Solo Admin) */}
+                    {isAdmin && (
+                      <td className="py-3 px-4 text-center">
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            onClick={() => handleOpenEdit(student)}
+                            title="Editar alumno"
+                            className="p-1.5 rounded-lg text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 transition cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => setStudentToDelete(student)}
+                            title="Eliminar registro"
+                            className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -785,20 +786,14 @@ export const PlayersManagement: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Vista previa del comprobante */}
-              <div className="mt-3 border border-neutral-200 rounded-xl overflow-hidden bg-neutral-100 p-2 text-center">
+              {/* Vista previa del comprobante (soporta imágenes, PDF y carga bajo demanda) */}
+              <div className="mt-3">
                 <span className="text-[10px] text-neutral-400 block mb-1">Evidencia Digital de Pago:</span>
-                {selectedReceipt.receiptUrl.startsWith('data:image') || selectedReceipt.receiptUrl.startsWith('http') ? (
-                  <img
-                    src={selectedReceipt.receiptUrl}
-                    alt="Comprobante"
-                    className="max-h-64 mx-auto rounded-lg object-contain shadow-xs bg-white"
-                  />
-                ) : (
-                  <div className="p-6 bg-white rounded-lg text-neutral-500 font-mono text-xs">
-                    {selectedReceipt.receiptUrl}
-                  </div>
-                )}
+                <ReceiptMediaViewer
+                  paymentId={selectedReceipt.id}
+                  receiptUrl={selectedReceipt.receiptUrl}
+                  title={`Comprobante_${selectedReceipt.studentName}`}
+                />
               </div>
             </div>
 

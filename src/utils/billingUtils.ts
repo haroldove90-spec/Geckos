@@ -60,6 +60,87 @@ export const getCurrentMonthConceptLabel = (): string => {
 };
 
 /**
+ * Genera opciones dinámicas de mensualidades (3 meses atrás hasta 3 meses adelante + ciclos activos)
+ * para evitar opciones fijas caducadas al cambiar de año.
+ */
+export const getDynamicMonthlyOptions = (cycles: BillingCycle[] = []): string[] => {
+  const now = new Date();
+  const options: string[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (label: string) => {
+    const clean = label.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      options.push(clean);
+    }
+  };
+
+  // Primero mes actual, luego próximos meses, luego meses anteriores recientes
+  const offsets = [0, 1, 2, -1, -2, -3];
+  for (const offset of offsets) {
+    const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+    const monthName = SPANISH_MONTHS[d.getMonth()] || 'enero';
+    const capitalized = monthName.charAt(0).toUpperCase() + monthName.slice(1);
+    pushUnique(`Mensualidad ${capitalized} ${d.getFullYear()}`);
+  }
+
+  // Agregar títulos personalizados de ciclos generados en Cobranza
+  (cycles || []).forEach((c) => {
+    if (c.title) pushUnique(c.title);
+  });
+
+  return options;
+};
+
+/**
+ * Devuelve título y fecha límite por defecto (día 5 del mes actual) para nuevos ciclos de cobro.
+ */
+export const getDefaultNewCycleMeta = (): { title: string; dueDate: string } => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return {
+    title: getCurrentMonthConceptLabel(),
+    dueDate: `${y}-${m}-05`,
+  };
+};
+
+/**
+ * Recalcula el saldo y estatus coherente de un alumno a partir de su estado de pagos actualizados.
+ */
+export const reconcileStudentStatusFromPayments = (
+  student: Student,
+  allPayments: PaymentRecord[],
+  cycles: BillingCycle[] = [],
+  overrideBalance?: number
+): { currentBalance: number; status: Student['status'] } => {
+  const candidateStudent: Student =
+    overrideBalance !== undefined
+      ? { ...student, currentBalance: Math.max(0, overrideBalance) }
+      : student;
+  const billing = getStudentEffectiveBilling(candidateStudent, allPayments, cycles);
+
+  if (billing.hasPendingMonthly) {
+    return {
+      currentBalance: Math.max(0, overrideBalance !== undefined ? overrideBalance : student.currentBalance),
+      status: 'en_revision',
+    };
+  }
+
+  if (billing.effectiveBalance === 0 && billing.hasPaidCurrentPeriod) {
+    return { currentBalance: 0, status: 'al_corriente' };
+  }
+
+  return {
+    currentBalance: billing.effectiveBalance,
+    status: billing.effectiveBalance > 0 ? 'adeudo' : 'al_corriente',
+  };
+};
+
+/**
  * Determina si un pago corresponde al periodo YYYY-MM indicado,
  * priorizando el mes/año indicado en el concepto (ej. "Mensualidad Noviembre 2026")
  * y usando la fecha de pago (paymentDate) como respaldo si el concepto es genérico.

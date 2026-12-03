@@ -113,9 +113,26 @@ export const CoachesManagement: React.FC<Props> = ({
 
   const handleConfirmDelete = async () => {
     if (!coachToDelete) return;
-    const res = await deleteCoach(coachToDelete.id);
+    const targetCoach = coachToDelete;
+    const res = await deleteCoach(targetCoach.id);
     if (res.success) {
-      setSuccessMessage(`Entrenador "${coachToDelete.name}" eliminado correctamente.`);
+      // Desasignar alumnos vinculados a este entrenador para no dejar referencias huérfanas
+      if (onUpdateStudent) {
+        const affectedStudents = students.filter(
+          (s) =>
+            s.assignedCoachId === targetCoach.id ||
+            (s.assignedCoachName &&
+              s.assignedCoachName.toLowerCase() === targetCoach.name.toLowerCase())
+        );
+        affectedStudents.forEach((st) => {
+          onUpdateStudent({
+            ...st,
+            assignedCoachId: undefined,
+            assignedCoachName: undefined,
+          });
+        });
+      }
+      setSuccessMessage(`Entrenador "${targetCoach.name}" eliminado correctamente.`);
       onCoachesUpdated();
       setTimeout(() => setSuccessMessage(null), 4000);
     } else {
@@ -128,17 +145,24 @@ export const CoachesManagement: React.FC<Props> = ({
     setCoachToDelete(coach);
   };
 
+  const getPortalUrl = () =>
+    typeof window !== 'undefined' && window.location.origin
+      ? window.location.origin
+      : 'https://geckosvoleibol.vercel.app';
+
   const handleCopyCredentials = (coach: SystemUser) => {
-    const text = `🏐 *Credenciales de Acceso - Geckos Voleibol*\n👤 Usuario: ${coach.username}\n🔑 Contraseña: ${coach.password || 'Asignada'}\n🔗 Plataforma: https://greckos.vercel.app/`;
+    const portalUrl = getPortalUrl();
+    const text = `🏐 *Credenciales de Acceso - Geckos Voleibol*\n👤 Usuario: ${coach.username}\n🔑 Contraseña: ${coach.password || 'Asignada'}\n🔗 Plataforma: ${portalUrl}`;
     navigator.clipboard.writeText(text);
     setCopiedId(coach.id);
     setTimeout(() => setCopiedId(null), 2500);
   };
 
   const handleShareWhatsApp = (coach: SystemUser) => {
+    const portalUrl = getPortalUrl();
     const phoneClean = (coach.phone || '').replace(/\D/g, '');
     const message = encodeURIComponent(
-      `🏐 *Geckos Voleibol - Credenciales de Acceso*\n\n¡Hola ${coach.name}! Aquí están tus datos para ingresar al portal oficial:\n\n🌐 Plataforma: https://greckos.vercel.app/\n👤 Usuario: ${coach.username}\n🔑 Contraseña: ${coach.password || 'Asignada'}\n\nIngresa desde cualquier navegador o dispositivo.`
+      `🏐 *Geckos Voleibol - Credenciales de Acceso*\n\n¡Hola ${coach.name}! Aquí están tus datos para ingresar al portal oficial:\n\n🌐 Plataforma: ${portalUrl}\n👤 Usuario: ${coach.username}\n🔑 Contraseña: ${coach.password || 'Asignada'}\n\nIngresa desde cualquier navegador o dispositivo.`
     );
     if (phoneClean.length >= 10) {
       window.open(`https://wa.me/${phoneClean}?text=${message}`, '_blank');
@@ -735,6 +759,22 @@ export const CoachesManagement: React.FC<Props> = ({
 
                 const res = await updateCoach(updated);
                 if (res.success) {
+                  // Si cambió el nombre del entrenador, propagarlo a sus alumnos asignados
+                  if (onUpdateStudent && updated.name !== editingCoach.name) {
+                    const assignedStudents = students.filter(
+                      (s) =>
+                        s.assignedCoachId === editingCoach.id ||
+                        (s.assignedCoachName &&
+                          s.assignedCoachName.toLowerCase() === editingCoach.name.toLowerCase())
+                    );
+                    assignedStudents.forEach((st) => {
+                      onUpdateStudent({
+                        ...st,
+                        assignedCoachId: updated.id,
+                        assignedCoachName: updated.name,
+                      });
+                    });
+                  }
                   setSuccessMessage(`Entrenador "${updated.name}" actualizado correctamente.`);
                   setEditingCoach(null);
                   onCoachesUpdated();

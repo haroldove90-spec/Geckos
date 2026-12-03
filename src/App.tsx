@@ -3,6 +3,7 @@ import {
   UserRole,
   Student,
   PaymentRecord,
+  PaymentType,
   BillingCycle,
   SystemNotification,
   SupabaseConfig,
@@ -36,7 +37,12 @@ import {
 } from './utils/storage';
 import { supabaseService, getSupabaseClient } from './utils/supabaseClient';
 import { Bell, X, ArrowUpRight, ShieldAlert } from 'lucide-react';
-import { buildOverdueNotifications, getStudentEffectiveBilling } from './utils/billingUtils';
+import {
+  buildOverdueNotifications,
+  doesPaymentMatchPeriod,
+  getStudentEffectiveBilling,
+  reconcileStudentStatusFromPayments,
+} from './utils/billingUtils';
 import {
   BrowserNotifPermission,
   getBrowserNotificationPermission,
@@ -76,6 +82,8 @@ import {
   saveStoredUsers,
   syncUsersFromSupabase,
   getAssignableCoaches,
+  syncStudentInStoredUsers,
+  removeStudentUsersLocally,
 } from './utils/auth';
 
 // Función de seguridad para resolución y aislamiento estricto de alumno según rol
@@ -194,6 +202,8 @@ export default function App() {
     onSecondaryAction?: () => void;
   } | null>(null);
   const [isNotifPopupOpen, setIsNotifPopupOpen] = useState<boolean>(false);
+  const [registerPaymentInitialType, setRegisterPaymentInitialType] =
+    useState<PaymentType>('mensualidad');
   const seenPendingPaymentIdsRef = useRef<Set<string> | null>(null);
   const seenUserNotifIdsRef = useRef<Set<string> | null>(null);
   const lastPopupSignatureRef = useRef<string>('');
@@ -201,6 +211,7 @@ export default function App() {
   const currentStudentRef = useRef<Student | null>(null);
   const clubSettingsRef = useRef<ClubSettings>(clubSettings);
   const isSubmittingPaymentRef = useRef<boolean>(false);
+  const isMutatingRef = useRef<boolean>(false);
 
   useEffect(() => {
     studentsRef.current = students;
@@ -443,8 +454,8 @@ export default function App() {
     let lastRefreshAt = 0;
 
     const refreshLiveData = async (force = false) => {
-      // Evitar saturar la conexión móvil mientras se está subiendo un comprobante o ya hay un sondeo activo
-      if (isDisposed || isRefreshing || isSubmittingPaymentRef.current) return;
+      // Evitar saturar la conexión móvil o pisar escrituras en curso
+      if (isDisposed || isRefreshing || isSubmittingPaymentRef.current || isMutatingRef.current) return;
       const now = Date.now();
       if (!force && now - lastRefreshAt < 4000) return;
 
@@ -455,16 +466,30 @@ export default function App() {
       const scopedStudentId = isParentOrPlayer ? currentStudentRef.current?.id : undefined;
 
       try {
-        const [paymentsRes, notifsRes, sedesRes, clubSettingsRes, studentsRes, comunicadosRes] = await Promise.all([
+        const [
+          paymentsRes,
+          notifsRes,
+          sedesRes,
+          clubSettingsRes,
+          studentsRes,
+          comunicadosRes,
+          cyclesRes,
+        ] = await Promise.all([
           supabaseService.fetchPayments(scopedStudentId),
           supabaseService.fetchNotifications(),
           supabaseService.fetchSedes(),
           supabaseService.fetchClubSettings(),
           supabaseService.fetchStudents(),
           supabaseService.fetchComunicados(),
+          supabaseService.fetchBillingCycles(),
         ]);
 
         if (isDisposed) return;
+
+        if (cyclesRes.cycles) {
+          setCycles(cyclesRes.cycles);
+          saveCycles(cyclesRes.cycles);
+        }
 
         if (comunicadosRes.comunicados) {
           setComunicados(comunicadosRes.comunicados);
@@ -488,7 +513,12 @@ export default function App() {
           latestStudents = mergedStudents;
           setStudents(mergedStudents);
           saveStudents(mergedStudents);
-          const resolved = resolveStudentForUser(currentUser, mergedStudents);
+          // Preservar el hijo actualmente seleccionado por el padre en lugar de resetear al primero
+          const activeSelectedId = currentStudentRef.current?.id;
+          const preserved = activeSelectedId
+            ? mergedStudents.find((s) => s.id === activeSelectedId)
+            : null;
+          const resolved = preserved || resolveStudentForUser(currentUser, mergedStudents);
           if (resolved) {
             setCurrentStudent(resolved);
           }
@@ -720,6 +750,21 @@ export default function App() {
       window.clearInterval(intervalId);
     };
   }, [currentUser?.id, activeRole]);
+
+  // Recargar inmediatamente los pagos del hijo seleccionado cuando un padre cambia entre hermanos
+  useEffect(() => {
+    if (!currentUser || (activeRole !== 'parent' && activeRole !== 'player')) return;
+    if (!currentStudent?.id) return;
+    let cancelled = false;
+    supabaseService.fetchPayments(currentStudent.id).then((res) => {
+      if (cancelled || !res.payments) return;
+      setPayments(res.payments);
+      savePayments(res.payments);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentStudent?.id, activeRole, currentUser?.id]);
 
   // Guardar configuración institucional (Redes Sociales, Sedes, Canchas y Horarios)
   const handleSaveClubSettings = async (
@@ -1080,10 +1125,11 @@ export default function App() {
     );
   };
 
-  // Stage 1: Player Registration & Management
+  // Stage 1: Player Registration & Management (sincronizado con system_users)
   const handleAddStudent = (newStudentData: Omit<Student, 'id' | 'joinedDate'>) => {
     const newStudent: Student = {
       ...newStudentData,
+      campus: newStudentData.campus || sedes[0] || 'Tlalnepantla',
       id: `std-${Date.now()}`,
       joinedDate: new Date().toISOString().split('T')[0],
       isActive: true,
@@ -1093,7 +1139,9 @@ export default function App() {
     if (!currentStudent) {
       setCurrentStudent(newStudent);
     }
+    syncStudentInStoredUsers(newStudent);
     supabaseService.upsertStudent(newStudent).catch(console.warn);
+    supabaseService.syncStudentSystemUser(newStudent).catch(console.warn);
   };
 
   const handleUpdateStudent = (updatedStudent: Student) => {
@@ -1102,7 +1150,9 @@ export default function App() {
     if (currentStudent?.id === updatedStudent.id) {
       setCurrentStudent(updatedStudent);
     }
+    syncStudentInStoredUsers(updatedStudent);
     supabaseService.upsertStudent(updatedStudent).catch(console.warn);
+    supabaseService.syncStudentSystemUser(updatedStudent).catch(console.warn);
   };
 
   const handleDeleteStudent = async (id: string) => {
@@ -1114,6 +1164,9 @@ export default function App() {
     }
     const updatedPayments = payments.filter((p) => p.studentId !== id);
     updatePayments(updatedPayments);
+    const updatedNotifs = notifications.filter((n) => n.studentId !== id);
+    updateNotifications(updatedNotifs);
+    removeStudentUsersLocally([id]);
 
     await supabaseService.deleteStudent(id);
   };
@@ -1128,6 +1181,9 @@ export default function App() {
     }
     const updatedPayments = payments.filter((p) => !idSet.has(p.studentId));
     updatePayments(updatedPayments);
+    const updatedNotifs = notifications.filter((n) => !(n.studentId && idSet.has(n.studentId)));
+    updateNotifications(updatedNotifs);
+    removeStudentUsersLocally(ids);
 
     await supabaseService.bulkDeleteStudents(ids);
   };
@@ -1135,6 +1191,10 @@ export default function App() {
   const handleToggleStudentActive = (id: string, active: boolean) => {
     const updated = students.map((s) => (s.id === id ? { ...s, isActive: active } : s));
     updateStudents(updated);
+    const target = updated.find((s) => s.id === id);
+    if (target) {
+      syncStudentInStoredUsers(target);
+    }
     if (currentStudent?.id === id) {
       setCurrentStudent({ ...currentStudent, isActive: active });
     }
@@ -1145,26 +1205,59 @@ export default function App() {
     const idSet = new Set(ids);
     const updated = students.map((s) => (idSet.has(s.id) ? { ...s, isActive: active } : s));
     updateStudents(updated);
+    updated.forEach((s) => {
+      if (idSet.has(s.id)) syncStudentInStoredUsers(s);
+    });
     if (currentStudent && idSet.has(currentStudent.id)) {
       setCurrentStudent({ ...currentStudent, isActive: active });
     }
     supabaseService.bulkToggleStudentsActive(ids, active).catch(console.warn);
   };
 
-  // Stage 2: Cycles & Automated Reminders
+  // Stage 2: Cycles & Automated Reminders (solo cobra a alumnos activos que aún no pagaron ese periodo)
   const handleGenerateCycle = (newCycle: BillingCycle) => {
     const updated = [newCycle, ...cycles];
     updateCycles(updated);
     supabaseService.upsertBillingCycle(newCycle).catch(console.warn);
 
-    // Update students balances with the new cycle fee
-    const updatedStudents = students.map((st) => ({
-      ...st,
-      currentBalance: st.currentBalance + (st.monthlyFee || newCycle.defaultFee),
-      status: 'adeudo' as Student['status'],
-    }));
+    const studentsToSync: Student[] = [];
+    const updatedStudents = students.map((st) => {
+      // No cobrar ni marcar adeudo a alumnos inactivos
+      if (st.isActive === false) return st;
+
+      const feeForCycle = st.monthlyFee > 0 ? st.monthlyFee : newCycle.defaultFee;
+      const paidForCycle = payments
+        .filter(
+          (p) =>
+            p.studentId === st.id &&
+            p.paymentType !== 'extra' &&
+            p.status === 'aprobado' &&
+            (doesPaymentMatchPeriod(p, newCycle.period) ||
+              (p.concept || '').toLowerCase().includes(newCycle.title.trim().toLowerCase()))
+        )
+        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+      // Si ya cubrió por adelantado el periodo del ciclo, respetar su pago sin duplicar cobro
+      if (paidForCycle >= feeForCycle) {
+        return st;
+      }
+
+      const missingAmount = Math.max(0, feeForCycle - paidForCycle);
+      const hasPendingMonthly = payments.some(
+        (p) => p.studentId === st.id && p.paymentType !== 'extra' && p.status === 'pendiente'
+      );
+
+      const nextStudent: Student = {
+        ...st,
+        currentBalance: Math.max(st.currentBalance, 0) + missingAmount,
+        status: (hasPendingMonthly ? 'en_revision' : 'adeudo') as Student['status'],
+      };
+      studentsToSync.push(nextStudent);
+      return nextStudent;
+    });
+
     updateStudents(updatedStudents);
-    updatedStudents.forEach((st) => {
+    studentsToSync.forEach((st) => {
       supabaseService.upsertStudent(st).catch(console.warn);
     });
 
@@ -1368,8 +1461,8 @@ export default function App() {
     return { success: true };
   };
 
-  // Stage 4: Head Coach / Assigned Coach Validation & Reconciliation
-  const handleApprovePayment = (paymentId: string) => {
+  // Stage 4: Head Coach / Assigned Coach Validation & Reconciliation (con persistencia confirmada)
+  const handleApprovePayment = async (paymentId: string) => {
     const targetPay = payments.find((p) => p.id === paymentId);
     if (!targetPay) return;
 
@@ -1403,90 +1496,90 @@ export default function App() {
 
     const updatedPayments = payments.map((p) => (p.id === paymentId ? approvedPay : p));
     updatePayments(updatedPayments);
-    supabaseService.upsertPayment(approvedPay).catch(console.warn);
 
-    // Only deduct from monthly currentBalance if this is a regular monthly payment
-    if (!isExtra) {
-      let updatedSt: Student | undefined;
-      const updatedStudents = students.map((s) => {
-        if (s.id === targetPay.studentId) {
-          const effectiveBal = getStudentEffectiveBilling(s, payments, cycles).effectiveBalance;
-          const baseBal =
-            effectiveBal > 0
-              ? effectiveBal
-              : targetPay.isPartial
-              ? targetPay.expectedAmount || s.monthlyFee || 0
-              : 0;
-          const newBal = Math.max(0, baseBal - targetPay.amount);
-          updatedSt = {
-            ...s,
-            currentBalance: newBal,
-            status: (newBal === 0 ? 'al_corriente' : 'adeudo') as Student['status'],
-          };
-          return updatedSt;
-        }
-        return s;
-      });
-      updateStudents(updatedStudents);
-      if (updatedSt) {
-        supabaseService.upsertStudent(updatedSt).catch(console.warn);
-      }
-
-      if (currentStudent?.id === targetPay.studentId) {
-        const effectiveBal = getStudentEffectiveBilling(currentStudent, payments, cycles).effectiveBalance;
-        const baseBal =
-          effectiveBal > 0
-            ? effectiveBal
-            : targetPay.isPartial
-            ? targetPay.expectedAmount || currentStudent.monthlyFee || 0
-            : 0;
-        const newBal = Math.max(0, baseBal - targetPay.amount);
-        setCurrentStudent({
-          ...currentStudent,
-          currentBalance: newBal,
-          status: newBal === 0 ? 'al_corriente' : 'adeudo',
+    isMutatingRef.current = true;
+    try {
+      const payRes = await supabaseService.upsertPayment(approvedPay);
+      if (!payRes.success) {
+        setLiveToast({
+          title: 'Aviso de sincronización',
+          message: `No se pudo confirmar la aprobación en el servidor: ${payRes.error || 'error de red'}.`,
         });
       }
-    }
 
-    // Add confirmation notification to the student/parent & mark matching pending admin alerts as read
-    const approvedNotif: SystemNotification = {
-      id: `notif-${Date.now()}`,
-      targetRole: 'parents',
-      studentId: targetPay.studentId,
-      title: isExtra
-        ? 'Pago Extra Validado y Aprobado'
-        : isPartialApproved
-        ? 'Abono Parcial Aprobado (Saldo Pendiente)'
-        : 'Pago Aprobado y Validado con Éxito',
-      message: isPartialApproved
-        ? `Se aprobó tu abono parcial por $${targetPay.amount} MXN para "${targetPay.concept}" por ${reviewerName}. Folio digital: ${folioNum}. Tu saldo restante pendiente por pagar es de $${finalRemainingAfterApproval} MXN.`
-        : `Tu comprobante por $${targetPay.amount} MXN para "${targetPay.concept}" ha sido cotejado y aprobado por tu entrenador ${reviewerName}. Folio digital: ${folioNum}. Ya puedes ver tu acuse oficial.`,
-      date: new Date().toISOString().replace('T', ' ').substring(0, 16),
-      type: 'payment_approved',
-      read: false,
-    };
-    const markedReadNotifs: SystemNotification[] = [];
-    const refreshedNotifs = notifications.map((n) => {
-      if (
-        !n.read &&
-        n.type === 'new_payment_submitted' &&
-        (n.id === `notif-pending-${paymentId}` || n.studentId === targetPay.studentId)
-      ) {
-        const updatedN = { ...n, read: true };
-        markedReadNotifs.push(updatedN);
-        return updatedN;
+      // Solo descontar del saldo mensual si es mensualidad regular
+      if (!isExtra) {
+        let updatedSt: Student | undefined;
+        const updatedStudents = students.map((s) => {
+          if (s.id === targetPay.studentId) {
+            const effectiveBal = getStudentEffectiveBilling(s, payments, cycles).effectiveBalance;
+            const baseBal =
+              effectiveBal > 0
+                ? effectiveBal
+                : targetPay.isPartial
+                ? targetPay.expectedAmount || s.monthlyFee || 0
+                : 0;
+            const newBal = Math.max(0, baseBal - targetPay.amount);
+            const reconciled = reconcileStudentStatusFromPayments(s, updatedPayments, cycles, newBal);
+            updatedSt = {
+              ...s,
+              currentBalance: newBal,
+              status: reconciled.status,
+            };
+            return updatedSt;
+          }
+          return s;
+        });
+        updateStudents(updatedStudents);
+        if (updatedSt) {
+          await supabaseService.upsertStudent(updatedSt);
+          if (currentStudent?.id === targetPay.studentId) {
+            setCurrentStudent(updatedSt);
+          }
+        }
       }
-      return n;
-    });
-    updateNotifications([approvedNotif, ...refreshedNotifs]);
-    supabaseService.upsertNotification(approvedNotif).catch(console.warn);
-    markedReadNotifs.forEach((n) => {
-      supabaseService.upsertNotification(n).catch(console.warn);
-    });
+
+      // Notificación de confirmación al padre/alumno + marcar alerta pendiente como leída
+      const approvedNotif: SystemNotification = {
+        id: `notif-${Date.now()}`,
+        targetRole: 'parents',
+        studentId: targetPay.studentId,
+        title: isExtra
+          ? 'Pago Extra Validado y Aprobado'
+          : isPartialApproved
+          ? 'Abono Parcial Aprobado (Saldo Pendiente)'
+          : 'Pago Aprobado y Validado con Éxito',
+        message: isPartialApproved
+          ? `Se aprobó tu abono parcial por $${targetPay.amount} MXN para "${targetPay.concept}" por ${reviewerName}. Folio digital: ${folioNum}. Tu saldo restante pendiente por pagar es de $${finalRemainingAfterApproval} MXN.`
+          : `Tu comprobante por $${targetPay.amount} MXN para "${targetPay.concept}" ha sido cotejado y aprobado por tu entrenador ${reviewerName}. Folio digital: ${folioNum}. Ya puedes ver tu acuse oficial.`,
+        date: new Date().toISOString().replace('T', ' ').substring(0, 16),
+        type: 'payment_approved',
+        read: false,
+      };
+      const markedReadNotifs: SystemNotification[] = [];
+      const refreshedNotifs = notifications.map((n) => {
+        if (
+          !n.read &&
+          n.type === 'new_payment_submitted' &&
+          (n.id === `notif-pending-${paymentId}` || n.studentId === targetPay.studentId)
+        ) {
+          const updatedN = { ...n, read: true };
+          markedReadNotifs.push(updatedN);
+          return updatedN;
+        }
+        return n;
+      });
+      updateNotifications([approvedNotif, ...refreshedNotifs]);
+      await Promise.all([
+        supabaseService.upsertNotification(approvedNotif).catch(console.warn),
+        ...markedReadNotifs.map((n) => supabaseService.upsertNotification(n).catch(console.warn)),
+      ]);
+    } finally {
+      isMutatingRef.current = false;
+    }
   };
 
-  const handleRejectPayment = (paymentId: string, reason: string) => {
+  const handleRejectPayment = async (paymentId: string, reason: string) => {
     const targetPay = payments.find((p) => p.id === paymentId);
     if (!targetPay) return;
 
@@ -1503,162 +1596,190 @@ export default function App() {
 
     const updatedPayments = payments.map((p) => (p.id === paymentId ? rejectedPay : p));
     updatePayments(updatedPayments);
-    supabaseService.upsertPayment(rejectedPay).catch(console.warn);
 
-    // If regular monthly fee, restore status to 'adeudo'
-    if (!isExtra) {
-      let updatedSt: Student | undefined;
-      const updatedStudents = students.map((s) => {
-        if (s.id === targetPay.studentId) {
-          updatedSt = {
-            ...s,
-            status: 'adeudo' as Student['status'],
-          };
-          return updatedSt;
+    isMutatingRef.current = true;
+    try {
+      const payRes = await supabaseService.upsertPayment(rejectedPay);
+      if (!payRes.success) {
+        setLiveToast({
+          title: 'Aviso de sincronización',
+          message: `No se pudo confirmar el rechazo en el servidor: ${payRes.error || 'error de red'}.`,
+        });
+      }
+
+      // Recalcular estatus real del alumno (respeta otros pagos pendientes o si ya está al corriente)
+      if (!isExtra) {
+        let updatedSt: Student | undefined;
+        const updatedStudents = students.map((s) => {
+          if (s.id === targetPay.studentId) {
+            const reconciled = reconcileStudentStatusFromPayments(s, updatedPayments, cycles);
+            updatedSt = {
+              ...s,
+              currentBalance: reconciled.currentBalance,
+              status: reconciled.status,
+            };
+            return updatedSt;
+          }
+          return s;
+        });
+        updateStudents(updatedStudents);
+        if (updatedSt) {
+          await supabaseService.upsertStudent(updatedSt);
+          if (currentStudent?.id === targetPay.studentId) {
+            setCurrentStudent(updatedSt);
+          }
         }
-        return s;
+      }
+
+      const rejectNotif: SystemNotification = {
+        id: `notif-${Date.now()}`,
+        targetRole: 'parents',
+        studentId: targetPay.studentId,
+        title: isExtra ? 'Comprobante de Pago Extra No Validado' : 'Comprobante de Pago No Validado',
+        message: `Para "${targetPay.concept}": ${reason}. Por favor ingresa a tu portal y vuelve a reportar tu comprobante corregido.`,
+        date: new Date().toISOString().replace('T', ' ').substring(0, 16),
+        type: 'payment_rejected',
+        read: false,
+      };
+      const markedReadNotifs: SystemNotification[] = [];
+      const refreshedNotifs = notifications.map((n) => {
+        if (
+          !n.read &&
+          n.type === 'new_payment_submitted' &&
+          (n.id === `notif-pending-${paymentId}` || n.studentId === targetPay.studentId)
+        ) {
+          const updatedN = { ...n, read: true };
+          markedReadNotifs.push(updatedN);
+          return updatedN;
+        }
+        return n;
       });
-      updateStudents(updatedStudents);
-      if (updatedSt) {
-        supabaseService.upsertStudent(updatedSt).catch(console.warn);
-      }
-
-      if (currentStudent?.id === targetPay.studentId) {
-        setCurrentStudent({ ...currentStudent, status: 'adeudo' });
-      }
+      updateNotifications([rejectNotif, ...refreshedNotifs]);
+      await Promise.all([
+        supabaseService.upsertNotification(rejectNotif).catch(console.warn),
+        ...markedReadNotifs.map((n) => supabaseService.upsertNotification(n).catch(console.warn)),
+      ]);
+    } finally {
+      isMutatingRef.current = false;
     }
-
-    // Notify user of rejection reason so they can re-upload & mark matching admin alert as read
-    const rejectNotif: SystemNotification = {
-      id: `notif-${Date.now()}`,
-      targetRole: 'parents',
-      studentId: targetPay.studentId,
-      title: isExtra ? 'Comprobante de Pago Extra No Validado' : 'Comprobante de Pago No Validado',
-      message: `Para "${targetPay.concept}": ${reason}. Por favor ingresa a tu portal y vuelve a reportar tu comprobante corregido.`,
-      date: new Date().toISOString().replace('T', ' ').substring(0, 16),
-      type: 'payment_rejected',
-      read: false,
-    };
-    const markedReadNotifs: SystemNotification[] = [];
-    const refreshedNotifs = notifications.map((n) => {
-      if (
-        !n.read &&
-        n.type === 'new_payment_submitted' &&
-        (n.id === `notif-pending-${paymentId}` || n.studentId === targetPay.studentId)
-      ) {
-        const updatedN = { ...n, read: true };
-        markedReadNotifs.push(updatedN);
-        return updatedN;
-      }
-      return n;
-    });
-    updateNotifications([rejectNotif, ...refreshedNotifs]);
-    supabaseService.upsertNotification(rejectNotif).catch(console.warn);
-    markedReadNotifs.forEach((n) => {
-      supabaseService.upsertNotification(n).catch(console.warn);
-    });
   };
 
   // Corrección y Edición de Pagos (Admin / Head Coach)
-  const handleUpdatePayment = (
+  const handleUpdatePayment = async (
     updatedPayment: PaymentRecord,
     originalPayment: PaymentRecord
   ) => {
-    // 1. Asegurar sincronía de nombre de alumno si cambió el estudiante
     const targetStudent = students.find((s) => s.id === updatedPayment.studentId);
     const resolvedPayment: PaymentRecord = {
       ...updatedPayment,
       studentName: targetStudent ? targetStudent.fullName : updatedPayment.studentName,
     };
 
-    // 2. Actualizar listado de pagos en estado local y Supabase
     const updatedPayments = payments.map((p) =>
       p.id === resolvedPayment.id ? resolvedPayment : p
     );
     updatePayments(updatedPayments);
-    supabaseService.upsertPayment(resolvedPayment).catch(console.warn);
 
-    // 3. Recalcular balances de alumnos si cambiaron montos, estados o estudiante asignado
-    const origApproved = originalPayment.status === 'aprobado';
-    const newApproved = resolvedPayment.status === 'aprobado';
-    const origMonthly = originalPayment.paymentType !== 'extra';
-    const newMonthly = resolvedPayment.paymentType !== 'extra';
+    isMutatingRef.current = true;
+    try {
+      const payRes = await supabaseService.upsertPayment(resolvedPayment);
+      if (!payRes.success) {
+        setLiveToast({
+          title: 'Aviso de sincronización',
+          message: `No se pudo guardar la corrección en Supabase: ${payRes.error || 'error de red'}.`,
+        });
+      }
 
-    const studentsToSync: Student[] = [];
+      const origApproved = originalPayment.status === 'aprobado';
+      const newApproved = resolvedPayment.status === 'aprobado';
+      const origMonthly = originalPayment.paymentType !== 'extra';
+      const newMonthly = resolvedPayment.paymentType !== 'extra';
 
-    const updatedStudentsList = students.map((s) => {
-      let balance = s.currentBalance;
-      let changed = false;
+      const affectedIds = new Set<string>([originalPayment.studentId, resolvedPayment.studentId]);
+      const studentsToSync: Student[] = [];
 
-      // Alumno original que tenía el pago aprobado
-      if (s.id === originalPayment.studentId && origApproved && origMonthly) {
-        if (
-          resolvedPayment.studentId !== originalPayment.studentId ||
-          !newApproved ||
-          !newMonthly
-        ) {
-          // Se desasignó el pago o ya no es aprobado: restaurar saldo
-          balance = balance + originalPayment.amount;
-          changed = true;
-        } else {
-          // Mismo alumno y sigue aprobado: calcular diferencia de montos
-          const diff = resolvedPayment.amount - originalPayment.amount;
-          if (diff !== 0) {
-            balance = Math.max(0, balance - diff);
-            changed = true;
+      const updatedStudentsList = students.map((s) => {
+        if (!affectedIds.has(s.id)) return s;
+
+        let balance = s.currentBalance;
+        let balanceAdjusted = false;
+
+        if (s.id === originalPayment.studentId && origApproved && origMonthly) {
+          if (
+            resolvedPayment.studentId !== originalPayment.studentId ||
+            !newApproved ||
+            !newMonthly
+          ) {
+            balance = balance + originalPayment.amount;
+            balanceAdjusted = true;
+          } else {
+            const diff = resolvedPayment.amount - originalPayment.amount;
+            if (diff !== 0) {
+              balance = Math.max(0, balance - diff);
+              balanceAdjusted = true;
+            }
           }
         }
-      }
 
-      // Alumno nuevo receptor del pago aprobado
-      if (s.id === resolvedPayment.studentId && newApproved && newMonthly) {
-        if (
-          resolvedPayment.studentId !== originalPayment.studentId ||
-          !origApproved ||
-          !origMonthly
-        ) {
-          // Se acreditó a este nuevo alumno: descontar monto
-          balance = Math.max(0, balance - resolvedPayment.amount);
-          changed = true;
+        if (s.id === resolvedPayment.studentId && newApproved && newMonthly) {
+          if (
+            resolvedPayment.studentId !== originalPayment.studentId ||
+            !origApproved ||
+            !origMonthly
+          ) {
+            balance = Math.max(0, balance - resolvedPayment.amount);
+            balanceAdjusted = true;
+          }
         }
-      }
 
-      if (changed) {
-        const newStatus: Student['status'] = balance === 0 ? 'al_corriente' : 'adeudo';
-        const updatedS: Student = {
-          ...s,
-          currentBalance: balance,
-          status: newStatus,
-        };
-        studentsToSync.push(updatedS);
-        return updatedS;
-      }
+        const reconciled = reconcileStudentStatusFromPayments(
+          s,
+          updatedPayments,
+          cycles,
+          balanceAdjusted ? balance : undefined
+        );
 
-      return s;
-    });
-
-    if (studentsToSync.length > 0) {
-      updateStudents(updatedStudentsList);
-      studentsToSync.forEach((st) => {
-        supabaseService.upsertStudent(st).catch(console.warn);
-        if (currentStudent?.id === st.id) {
-          setCurrentStudent(st);
+        const nextBalance = balanceAdjusted ? balance : reconciled.currentBalance;
+        if (nextBalance !== s.currentBalance || reconciled.status !== s.status) {
+          const updatedS: Student = {
+            ...s,
+            currentBalance: nextBalance,
+            status: reconciled.status,
+          };
+          studentsToSync.push(updatedS);
+          return updatedS;
         }
+        return s;
       });
-    }
 
-    // 4. Registrar notificación de auditoría en el sistema (Solo para el Admin y el alumno involucrado)
-    const auditNotif: SystemNotification = {
-      id: `notif-${Date.now()}-correction`,
-      targetRole: 'admin',
-      studentId: resolvedPayment.studentId,
-      title: 'Corrección de Pago Registrada',
-      message: `El pago (${resolvedPayment.receiptFolio || resolvedPayment.referenceNumber}) de ${resolvedPayment.studentName} ha sido corregido: ${resolvedPayment.concept} por $${resolvedPayment.amount} MXN (${resolvedPayment.paymentDate}).`,
-      date: new Date().toISOString().replace('T', ' ').substring(0, 16),
-      type: 'reminder',
-      read: false,
-    };
-    updateNotifications([auditNotif, ...notifications]);
+      if (studentsToSync.length > 0) {
+        updateStudents(updatedStudentsList);
+        await Promise.all(
+          studentsToSync.map((st) => {
+            if (currentStudent?.id === st.id) {
+              setCurrentStudent(st);
+            }
+            return supabaseService.upsertStudent(st).catch(console.warn);
+          })
+        );
+      }
+
+      // Persistir también la notificación de auditoría en Supabase
+      const auditNotif: SystemNotification = {
+        id: `notif-${Date.now()}-correction`,
+        targetRole: 'admin',
+        studentId: resolvedPayment.studentId,
+        title: 'Corrección de Pago Registrada',
+        message: `El pago (${resolvedPayment.receiptFolio || resolvedPayment.referenceNumber}) de ${resolvedPayment.studentName} ha sido corregido: ${resolvedPayment.concept} por $${resolvedPayment.amount} MXN (${resolvedPayment.paymentDate}).`,
+        date: new Date().toISOString().replace('T', ' ').substring(0, 16),
+        type: 'reminder',
+        read: false,
+      };
+      updateNotifications([auditNotif, ...notifications]);
+      await supabaseService.upsertNotification(auditNotif).catch(console.warn);
+    } finally {
+      isMutatingRef.current = false;
+    }
   };
 
   // Eliminación de Pagos (Admin / Cancelación por el Alumno si está pendiente)
@@ -1666,40 +1787,46 @@ export default function App() {
     const targetPay = payments.find((p) => p.id === paymentId);
     if (!targetPay) return;
 
-    // 1. Quitar de la lista de pagos en memoria y localStorage
     const updatedPayments = payments.filter((p) => p.id !== paymentId);
     updatePayments(updatedPayments);
 
-    // 2. Eliminar permanentemente de Supabase
-    await supabaseService.deletePayment(paymentId);
+    isMutatingRef.current = true;
+    try {
+      await supabaseService.deletePayment(paymentId);
 
-    // 3. Si el pago eliminado estaba aprobado y era mensualidad regular, restaurar saldo al alumno
-    if (targetPay.status === 'aprobado' && targetPay.paymentType !== 'extra') {
-      const updatedStudents = students.map((s) => {
-        if (s.id === targetPay.studentId) {
-          const newBal = s.currentBalance + targetPay.amount;
-          return {
-            ...s,
-            currentBalance: newBal,
-            status: 'adeudo' as Student['status'],
-          };
-        }
-        return s;
-      });
-      updateStudents(updatedStudents);
-
-      const targetSt = updatedStudents.find((s) => s.id === targetPay.studentId);
-      if (targetSt) {
-        supabaseService.upsertStudent(targetSt).catch(console.warn);
-      }
-
-      if (currentStudent?.id === targetPay.studentId) {
-        setCurrentStudent({
-          ...currentStudent,
-          currentBalance: currentStudent.currentBalance + targetPay.amount,
-          status: 'adeudo',
+      // Reconciliar saldo y estatus para pagos aprobados Y también para pagos pendientes cancelados
+      if (targetPay.paymentType !== 'extra') {
+        let targetSt: Student | undefined;
+        const updatedStudents = students.map((s) => {
+          if (s.id === targetPay.studentId) {
+            const restoredBal =
+              targetPay.status === 'aprobado' ? s.currentBalance + targetPay.amount : undefined;
+            const reconciled = reconcileStudentStatusFromPayments(
+              s,
+              updatedPayments,
+              cycles,
+              restoredBal
+            );
+            targetSt = {
+              ...s,
+              currentBalance: restoredBal !== undefined ? restoredBal : reconciled.currentBalance,
+              status: reconciled.status,
+            };
+            return targetSt;
+          }
+          return s;
         });
+        updateStudents(updatedStudents);
+
+        if (targetSt) {
+          await supabaseService.upsertStudent(targetSt);
+          if (currentStudent?.id === targetPay.studentId) {
+            setCurrentStudent(targetSt);
+          }
+        }
       }
+    } finally {
+      isMutatingRef.current = false;
     }
   };
 
@@ -1709,45 +1836,56 @@ export default function App() {
     const idSet = new Set(paymentIds);
     const toDelete = payments.filter((p) => idSet.has(p.id));
 
-    // 1. Quitar de lista en memoria y localStorage
     const remainingPayments = payments.filter((p) => !idSet.has(p.id));
     updatePayments(remainingPayments);
 
-    // 2. Eliminar de Supabase en lote
-    await supabaseService.bulkDeletePayments(paymentIds);
+    isMutatingRef.current = true;
+    try {
+      await supabaseService.bulkDeletePayments(paymentIds);
 
-    // 3. Recalcular saldos si alguno de los eliminados estaba aprobado y era mensualidad
-    const restoreMap = new Map<string, number>();
-    toDelete.forEach((p) => {
-      if (p.status === 'aprobado' && p.paymentType !== 'extra') {
-        restoreMap.set(p.studentId, (restoreMap.get(p.studentId) || 0) + p.amount);
-      }
-    });
-
-    if (restoreMap.size > 0) {
-      const updatedStudents = students.map((s) => {
-        const extraDebt = restoreMap.get(s.id);
-        if (!extraDebt) return s;
-        const newBal = s.currentBalance + extraDebt;
-        return {
-          ...s,
-          currentBalance: newBal,
-          status: 'adeudo' as Student['status'],
-        };
-      });
-      updateStudents(updatedStudents);
-      updatedStudents.forEach((s) => {
-        if (restoreMap.has(s.id)) {
-          supabaseService.upsertStudent(s).catch(console.warn);
+      const affectedMonthlyStudents = new Set<string>();
+      const restoreMap = new Map<string, number>();
+      toDelete.forEach((p) => {
+        if (p.paymentType !== 'extra') {
+          affectedMonthlyStudents.add(p.studentId);
+          if (p.status === 'aprobado') {
+            restoreMap.set(p.studentId, (restoreMap.get(p.studentId) || 0) + p.amount);
+          }
         }
       });
-      if (currentStudent && restoreMap.has(currentStudent.id)) {
-        setCurrentStudent({
-          ...currentStudent,
-          currentBalance: currentStudent.currentBalance + (restoreMap.get(currentStudent.id) || 0),
-          status: 'adeudo',
+
+      if (affectedMonthlyStudents.size > 0) {
+        const toSync: Student[] = [];
+        const updatedStudents = students.map((s) => {
+          if (!affectedMonthlyStudents.has(s.id)) return s;
+          const extraDebt = restoreMap.get(s.id);
+          const restoredBal = extraDebt ? s.currentBalance + extraDebt : undefined;
+          const reconciled = reconcileStudentStatusFromPayments(
+            s,
+            remainingPayments,
+            cycles,
+            restoredBal
+          );
+          const nextSt: Student = {
+            ...s,
+            currentBalance: restoredBal !== undefined ? restoredBal : reconciled.currentBalance,
+            status: reconciled.status,
+          };
+          toSync.push(nextSt);
+          return nextSt;
         });
+        updateStudents(updatedStudents);
+        await Promise.all(
+          toSync.map((s) => {
+            if (currentStudent?.id === s.id) {
+              setCurrentStudent(s);
+            }
+            return supabaseService.upsertStudent(s).catch(console.warn);
+          })
+        );
       }
+    } finally {
+      isMutatingRef.current = false;
     }
   };
 
@@ -1806,11 +1944,15 @@ export default function App() {
       updateNotifications([]);
       await supabaseService.clearAllNotifications();
     } else if (currentStudent) {
-      // Si es alumno/padre, solo limpiar sus notificaciones personales
-      const remaining = notifications.filter(
-        (n) => n.studentId && n.studentId !== currentStudent.id
-      );
+      // Si es alumno/padre, eliminar sus notificaciones personales tanto en memoria como en Supabase
+      const personalIds = notifications
+        .filter((n) => n.studentId === currentStudent.id)
+        .map((n) => n.id);
+      const remaining = notifications.filter((n) => n.studentId !== currentStudent.id);
       updateNotifications(remaining);
+      if (personalIds.length > 0) {
+        await supabaseService.deleteNotificationsByIds(personalIds);
+      }
     }
   };
 
@@ -2334,7 +2476,10 @@ export default function App() {
                     onSelectStudent={setCurrentStudent}
                     payments={payments}
                     cycles={cycles}
-                    onNavigateToPay={() => setCurrentTab('register_payment')}
+                    onNavigateToPay={(type) => {
+                      setRegisterPaymentInitialType(type || 'mensualidad');
+                      setCurrentTab('register_payment');
+                    }}
                     onNavigateToHistory={() => setCurrentTab('history')}
                     onViewDigitalReceipt={handleViewDigitalReceipt}
                   />
@@ -2354,6 +2499,8 @@ export default function App() {
                 <RegisterPayment
                   currentStudent={currentStudent}
                   payments={payments}
+                  cycles={cycles}
+                  initialPaymentType={registerPaymentInitialType}
                   adminWhatsappPhone={
                     clubSettings.socials.find((s) => s.id === 'whatsapp')?.handle || ''
                   }

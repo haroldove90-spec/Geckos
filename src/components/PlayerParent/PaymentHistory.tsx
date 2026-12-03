@@ -19,6 +19,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { getPaymentPartialMeta } from '../../utils/billingUtils';
+import { ReceiptMediaViewer } from '../ReceiptMediaViewer';
 
 interface Props {
   currentStudent: Student;
@@ -54,7 +55,7 @@ export const PaymentHistory: React.FC<Props> = ({
 }) => {
   const [filter, setFilter] = useState<'all' | 'aprobado' | 'pendiente' | 'rechazado'>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'mensualidad' | 'extra'>('all');
-  const [previewImage, setPreviewImage] = useState<string | null>(null);
+  const [previewPayment, setPreviewPayment] = useState<PaymentRecord | null>(null);
   const [cancellingPayment, setCancellingPayment] = useState<PaymentRecord | null>(null);
 
   const studentPayments = payments.filter((p) => p.studentId === currentStudent.id);
@@ -297,7 +298,7 @@ export const PaymentHistory: React.FC<Props> = ({
 
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => setPreviewImage(payment.receiptUrl)}
+                        onClick={() => setPreviewPayment(payment)}
                         title="Ver comprobante"
                         className="px-2.5 py-1.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer"
                       >
@@ -335,24 +336,31 @@ export const PaymentHistory: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Modal Preview Image */}
-      {previewImage && (
+      {/* Modal Preview Image / PDF */}
+      {previewPayment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 animate-in fade-in duration-200">
           <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl border border-neutral-200 text-[#363435]">
             <div className="flex justify-between items-center pb-2 border-b border-neutral-100">
-              <h3 className="font-bold text-neutral-900 text-sm">Comprobante de Pago Subido</h3>
+              <div>
+                <h3 className="font-bold text-neutral-900 text-sm">Comprobante de Pago Subido</h3>
+                <p className="text-[11px] text-neutral-500">{previewPayment.concept} · ${previewPayment.amount} MXN</p>
+              </div>
               <button
-                onClick={() => setPreviewImage(null)}
+                onClick={() => setPreviewPayment(null)}
                 className="text-neutral-400 hover:text-neutral-700 text-sm font-bold cursor-pointer"
               >
                 ✕
               </button>
             </div>
-            <div className="my-3 rounded-xl overflow-hidden bg-neutral-100 max-h-[360px] flex items-center justify-center border border-neutral-200">
-              <img src={previewImage} alt="Comprobante" className="max-h-[350px] w-full object-contain" />
+            <div className="my-3">
+              <ReceiptMediaViewer
+                paymentId={previewPayment.id}
+                receiptUrl={previewPayment.receiptUrl}
+                title={`Comprobante_${previewPayment.concept}`}
+              />
             </div>
             <button
-              onClick={() => setPreviewImage(null)}
+              onClick={() => setPreviewPayment(null)}
               className="w-full py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 font-bold text-xs rounded-xl transition cursor-pointer"
             >
               Cerrar
