@@ -249,10 +249,8 @@ export const RegisterPayment: React.FC<Props> = ({
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split('T')[0]);
   const [method, setMethod] = useState<PaymentMethod>('Transferencia SPEI');
   const [referenceNumber, setReferenceNumber] = useState('');
-  const [receiptUrl, setReceiptUrl] = useState<string>(
-    'https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=700&q=80'
-  );
-  const [previewFileName, setPreviewFileName] = useState<string>('comprobante_banco.jpg');
+  const [receiptUrl, setReceiptUrl] = useState<string>('');
+  const [previewFileName, setPreviewFileName] = useState<string>('');
   const [submitted, setSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isReadingFile, setIsReadingFile] = useState(false);
@@ -341,18 +339,8 @@ export const RegisterPayment: React.FC<Props> = ({
       return;
     }
 
-    // Validación anti-duplicados: verificar si esta referencia ya existe en los pagos del alumno
-    const existingDuplicate = (payments || []).find(
-      (p) =>
-        p.referenceNumber &&
-        p.referenceNumber.trim().toLowerCase() === cleanRef.toLowerCase() &&
-        p.studentId === currentStudent.id
-    );
-
-    if (existingDuplicate) {
-      setDuplicateError(
-        `Ya existe un pago registrado con la referencia "${cleanRef}" (${existingDuplicate.concept} por $${existingDuplicate.amount} MXN, estado: ${existingDuplicate.status}). Si deseas consultar su estado, ingresa a Historial de Pagos.`
-      );
+    if (!receiptUrl.trim()) {
+      setSubmitError('Por favor adjunta la foto, captura de pantalla o PDF de tu comprobante de pago antes de enviar.');
       return;
     }
 
@@ -366,6 +354,41 @@ export const RegisterPayment: React.FC<Props> = ({
 
     if (paymentType === 'extra' && (!parsedExtraAmount || parsedExtraAmount <= 0)) {
       setSubmitError('Por favor ingresa un monto válido mayor a $0 MXN para el pago extra.');
+      return;
+    }
+
+    const targetConcept =
+      paymentType === 'mensualidad'
+        ? monthlyConcept
+        : eventName.trim()
+        ? `${selectedCategoryMeta.label}: ${eventName.trim()}`
+        : selectedCategoryMeta.defaultConcept;
+    const targetAmount = paymentType === 'mensualidad' ? parsedMonthlyAmount : parsedExtraAmount;
+    const isShortGenericRef = cleanRef.length <= 3 || /^(0+|s\/n|na|n\/a|efectivo)$/i.test(cleanRef);
+
+    // Validación anti-duplicados inteligente:
+    // - Ignora pagos rechazados (para permitir reenvío corregido)
+    // - Permite misma referencia bancaria cuando cubre conceptos distintos (ej. Mensualidad + Arbitraje)
+    // - Para referencias cortas/genéricas en efectivo (ej. "00"), valida también monto y fecha
+    const existingDuplicate = (payments || []).find((p) => {
+      if (p.studentId !== currentStudent.id) return false;
+      if (p.status === 'rechazado') return false;
+      if (!p.referenceNumber || p.referenceNumber.trim().toLowerCase() !== cleanRef.toLowerCase()) {
+        return false;
+      }
+      const sameType = (p.paymentType || 'mensualidad') === paymentType;
+      const sameConcept = p.concept.trim().toLowerCase() === targetConcept.trim().toLowerCase();
+      if (!sameType || !sameConcept) return false;
+      if (isShortGenericRef) {
+        return Number(p.amount) === targetAmount && p.paymentDate === paymentDate;
+      }
+      return true;
+    });
+
+    if (existingDuplicate) {
+      setDuplicateError(
+        `Ya existe un pago registrado para "${targetConcept}" con la referencia "${cleanRef}" por $${existingDuplicate.amount} MXN (estado: ${existingDuplicate.status}). Si deseas consultar su estado, ingresa a Historial de Pagos.`
+      );
       return;
     }
 
@@ -525,6 +548,8 @@ export const RegisterPayment: React.FC<Props> = ({
               setSubmitted(false);
               setReferenceNumber('');
               setExtraNotes('');
+              setReceiptUrl('');
+              setPreviewFileName('');
               setSyncWarning(null);
             }}
             className="flex-1 py-2.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 font-semibold text-xs transition cursor-pointer"

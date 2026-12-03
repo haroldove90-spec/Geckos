@@ -438,7 +438,7 @@ export const AnnouncementsModule: React.FC<Props> = ({
     const portalUrl =
       typeof window !== 'undefined' && window.location?.origin
         ? window.location.origin
-        : 'https://greckos.vercel.app';
+        : 'https://geckosvoleibol.vercel.app';
 
     const text = `📢 *COMUNICADO OFICIAL - GECKOS VOLEIBOL*\n\n*${com.title}*\n📅 Fecha: ${com.date}\n👥 Dirigido a: ${audienceLabel}\n\n${com.content}\n\n${
       com.pdfName ? `📄 Documento adjunto: ${com.pdfName}\n` : ''

@@ -18,6 +18,9 @@ import {
   UserCheck,
 } from 'lucide-react';
 
+import { ReceiptMediaViewer } from '../ReceiptMediaViewer';
+import { getCurrentMonthConceptLabel, getDynamicMonthlyOptions } from '../../utils/billingUtils';
+
 interface Props {
   isOpen: boolean;
   onClose: () => void;
@@ -27,21 +30,6 @@ interface Props {
   coaches?: SystemUser[];
   onSavePayment: (updatedPayment: PaymentRecord, originalPayment: PaymentRecord) => void;
 }
-
-const MONTH_OPTIONS = [
-  'Mensualidad Octubre 2026',
-  'Mensualidad Noviembre 2026',
-  'Mensualidad Diciembre 2026',
-  'Mensualidad Enero 2027',
-  'Mensualidad Febrero 2027',
-  'Mensualidad Marzo 2027',
-  'Mensualidad Abril 2027',
-  'Mensualidad Mayo 2027',
-  'Mensualidad Junio 2027',
-  'Mensualidad Julio 2027',
-  'Mensualidad Agosto 2027',
-  'Mensualidad Septiembre 2026',
-];
 
 export const EditPaymentModal: React.FC<Props> = ({
   isOpen,
@@ -54,15 +42,23 @@ export const EditPaymentModal: React.FC<Props> = ({
 }) => {
   if (!isOpen) return null;
 
+  const defaultMonthLabel = getCurrentMonthConceptLabel();
+  const allConceptSuggestions = Array.from(
+    new Set([
+      ...getDynamicMonthlyOptions(cycles),
+      ...cycles.map((c) => c.title),
+    ])
+  );
+
   // Form states initialized with current payment data
   const [studentId, setStudentId] = useState(payment.studentId);
   const [paymentType, setPaymentType] = useState<PaymentType>(payment.paymentType || 'mensualidad');
   const [extraCategory, setExtraCategory] = useState<ExtraPaymentCategory | undefined>(payment.extraCategory);
-  const [concept, setConcept] = useState(payment.concept || 'Mensualidad Noviembre 2026');
+  const [concept, setConcept] = useState(payment.concept || defaultMonthLabel);
   const [customConcept, setCustomConcept] = useState(
-    MONTH_OPTIONS.includes(payment.concept) ? '' : payment.concept
+    allConceptSuggestions.includes(payment.concept) ? '' : payment.concept
   );
-  const [isCustomConcept, setIsCustomConcept] = useState(!MONTH_OPTIONS.includes(payment.concept));
+  const [isCustomConcept, setIsCustomConcept] = useState(!allConceptSuggestions.includes(payment.concept));
   const [amount, setAmount] = useState<number>(payment.amount);
   const [paymentDate, setPaymentDate] = useState<string>(payment.paymentDate || new Date().toISOString().split('T')[0]);
   const [method, setMethod] = useState<PaymentMethod>(payment.method || 'Transferencia SPEI');
@@ -72,14 +68,6 @@ export const EditPaymentModal: React.FC<Props> = ({
   const [correctionNote, setCorrectionNote] = useState<string>('');
   const [showVoucherPreview, setShowVoucherPreview] = useState(false);
   const [successMsg, setSuccessMsg] = useState(false);
-
-  // Available options merged with any cycles created by admin
-  const allConceptSuggestions = Array.from(
-    new Set([
-      ...MONTH_OPTIONS,
-      ...cycles.map((c) => c.title),
-    ])
-  );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -171,26 +159,26 @@ export const EditPaymentModal: React.FC<Props> = ({
               <span className="text-neutral-500 block">Concepto Original:</span>
               <span className="font-semibold text-neutral-800">{payment.concept}</span>
             </div>
-            {payment.receiptUrl && (
-              <button
-                type="button"
-                onClick={() => setShowVoucherPreview(!showVoucherPreview)}
-                className="px-2.5 py-1 bg-white hover:bg-neutral-50 border border-neutral-300 rounded-lg text-neutral-700 font-semibold flex items-center gap-1 transition cursor-pointer"
-              >
-                <Eye className="w-3.5 h-3.5 text-blue-600" />
-                <span>{showVoucherPreview ? 'Ocultar Recibo' : 'Ver Recibo'}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowVoucherPreview(!showVoucherPreview)}
+              className="px-2.5 py-1 bg-white hover:bg-neutral-50 border border-neutral-300 rounded-lg text-neutral-700 font-semibold flex items-center gap-1 transition cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5 text-blue-600" />
+              <span>{showVoucherPreview ? 'Ocultar Recibo' : 'Ver Recibo'}</span>
+            </button>
           </div>
 
-          {/* Previsualización del comprobante si se despliega */}
-          {showVoucherPreview && payment.receiptUrl && (
-            <div className="p-3 bg-neutral-900 rounded-2xl border border-neutral-700 text-center space-y-2 animate-in fade-in">
-              <span className="text-[10px] text-neutral-400 block">Comprobante de depósito o transferencia original:</span>
-              <img
-                src={payment.receiptUrl}
-                alt="Comprobante"
-                className="max-h-60 mx-auto rounded-xl object-contain shadow-md"
+          {/* Previsualización del comprobante (soporta imágenes, PDF y carga bajo demanda) */}
+          {showVoucherPreview && (
+            <div className="space-y-1.5 animate-in fade-in">
+              <span className="text-[10px] text-neutral-500 font-semibold block">
+                Comprobante de depósito o transferencia original:
+              </span>
+              <ReceiptMediaViewer
+                paymentId={payment.id}
+                receiptUrl={payment.receiptUrl}
+                title={`Comprobante_${payment.studentName}`}
               />
             </div>
           )}
@@ -224,7 +212,7 @@ export const EditPaymentModal: React.FC<Props> = ({
               onClick={() => {
                 setPaymentType('mensualidad');
                 setIsCustomConcept(false);
-                setConcept('Mensualidad Noviembre 2026');
+                setConcept(defaultMonthLabel);
               }}
               className={`py-2 px-3 rounded-xl border text-center font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 ${
                 paymentType === 'mensualidad'
